@@ -1,0 +1,151 @@
+"""
+Meeting Notes MCP Server - Step 1 (minimal version)
+
+Started by mcp_client.py as a subprocess. The two talk through stdin / stdout,
+one JSON-RPC message per line.
+
+Only one tool for now: save_meeting
+  - Saves one meeting (outline, start time, end time, location, members) to meetings.json
+  - Any field that isn't mentioned is stored as "nothing"
+  - Returns the saved record as a small table
+"""
+import json
+import sys
+from pathlib import Path
+
+DATA_FILE = Path(__file__).with_name("meetings.json")  # meetings.json next to this file
+NOTHING = "nothing"
+
+# Field name -> label shown in the table (this also decides the order)
+FIELDS = {
+    "outline": "Outline",
+    "start_time": "Start time",
+    "end_time": "End time",
+    "location": "Location",
+    "members": "Members",
+}
+
+
+# ===== 1. Tool definition =====
+# tools/list sends this to the client as-is. The LLM reads these descriptions
+# to decide WHEN to call the tool and HOW to fill in each argument.
+TOOLS = [
+    {
+        "name": "save_meeting",
+        "description": "Save a meeting record. Use this only when the user describes a meeting "
+                       'that should be recorded. If a field is not mentioned, use "nothing".',
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "outline": {
+                    "type": "string",
+                    "description": "What the meeting is about or what they will do, in the user's own language",
+                },
+                "start_time": {"type": "string", "description": "Start time in YYYY-MM-DD HH:MM format"},
+                "end_time": {"type": "string", "description": "End time in YYYY-MM-DD HH:MM format"},
+                "location": {
+                    "type": "string",
+                    "description": "Where the meeting takes place, copied exactly as the user wrote it",
+                },
+                "members": {
+                    "type": "string",
+                    "description": "Names of the people attending, copied exactly as written, separated by commas",
+                },
+            },
+            "required": list(FIELDS),
+        },
+    },
+]
+
+
+# ===== 2. Tool implementation =====
+def clean(value) -> str:
+    """Turn whatever the LLM sent into a tidy string; empty or "none"-like values become "nothing"."""
+    if isinstance(value, list):  # The LLM sometimes sends ["Chen", "Lin"] instead of "Chen, Lin"
+        value = ", ".join(str(v) for v in value)
+    text = str(value or "").strip()
+    if text.lower() in {"", "none", "null", "n/a", "nothing", "not mentioned"}:
+        return NOTHING
+    return text
+
+
+def load_meetings() -> list:
+    if not DATA_FILE.exists():
+        return []
+    # utf-8-sig also accepts files saved with a BOM (e.g. created in Windows Notepad)
+    text = DATA_FILE.read_text(encoding="utf-8-sig").strip()
+    if not text:  # An empty file just means "no meetings yet"
+        return []
+    return json.loads(text)
+
+
+def save_meetings(meetings: list):
+    # ensure_ascii=False keeps Chinese readable in the file; indent=2 makes it easy to read
+    DATA_FILE.write_text(json.dumps(meetings, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def format_table(meeting: dict) -> str:
+    lines = [f"Meeting #{meeting['id']} saved", "-" * 40]
+    for field, label in FIELDS.items():
+        lines.append(f"{label:<10} | {meeting[field]}")
+    lines.append("-" * 40)
+    return "\n".join(lines)
+
+
+def save_meeting(args: dict) -> str:
+    meetings = load_meetings()
+    meeting = {"id": len(meetings) + 1}
+    for field in FIELDS:
+        meeting[field] = clean(args.get(field))
+    meetings.append(meeting)
+    save_meetings(meetings)
+    return format_table(meeting)
+
+
+# ===== 3. JSON-RPC handling =====
+def handle_request(req: dict):
+    if "id" not in req:  # A notification (e.g. notifications/initialized): never reply
+        return None
+
+    req_id = req["id"]
+    method = req.get("method")
+    params = req.get("params") or {}
+
+    if method == "initialize":  # Handshake: tell the client who we are and that we have tools
+        result = {
+            "protocolVersion": params.get("protocolVersion", "2025-06-18"),
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "meeting-notes", "version": "0.1.0"},
+        }
+    elif method == "tools/list":  # The client asks which tools exist
+        result = {"tools": TOOLS}
+    elif method == "tools/call" and params.get("name") == "save_meeting":
+        text = save_meeting(params.get("arguments") or {})
+        result = {"content": [{"type": "text", "text": text}]}
+    else:
+        message = f"Unknown method or tool: {method} {params.get('name') or ''}".strip()
+        return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": message}}
+
+    return {"jsonrpc": "2.0", "id": req_id, "result": result}
+
+
+def main():
+    # stdout is reserved for JSON-RPC messages; print debug output to stderr instead
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        req = json.loads(line)
+        try:
+            res = handle_request(req)
+        except Exception as e:  # Report the error instead of crashing, so the client isn't left waiting
+            print(f"[server error] {e!r}", file=sys.stderr)
+            res = {"jsonrpc": "2.0", "id": req.get("id"), "error": {"code": -32603, "message": str(e)}}
+        if res:
+            # json.dumps escapes non-ASCII as \uXXXX by default, so every line is pure ASCII
+            # and won't get garbled on Windows if the two processes use different encodings
+            print(json.dumps(res), flush=True)
+
+
+if __name__ == "__main__":
+    main()
