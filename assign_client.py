@@ -10,8 +10,16 @@ import asyncio
 import json
 import os
 import sys
+import traceback
 from datetime import datetime
 from pathlib import Path
+
+sys.dont_write_bytecode = True
+os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+
+for stream in (sys.stdin, sys.stdout, sys.stderr):
+    if hasattr(stream, "reconfigure"):
+        stream.reconfigure(encoding="utf-8", errors="replace")
 
 from dotenv import load_dotenv
 from mcp import ClientSession, StdioServerParameters
@@ -21,12 +29,17 @@ from openai import OpenAI
 from common import log_run, parse_envelope
 
 BASE_DIR = Path(__file__).parent
-load_dotenv(BASE_DIR / ".env")
+GLOBAL_ENV_PATH = Path("D:/") / ".env"
+load_dotenv(GLOBAL_ENV_PATH, override=True)
 
 ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID")
 API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN")
 if not ACCOUNT_ID or not API_TOKEN:
     raise ValueError("CLOUDFLARE_ACCOUNT_ID or CLOUDFLARE_API_TOKEN not found in .env!")
+if not API_TOKEN.isascii():
+    raise ValueError(
+        "CLOUDFLARE_API_TOKEN must contain ASCII characters only; check for smart quotes or pasted non-ASCII text."
+    )
 
 llm = OpenAI(
     base_url=f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}/ai/v1",
@@ -176,7 +189,8 @@ async def main():
                 try:
                     await handle_input(session, tools, user_input)
                 except Exception as e:
-                    print(f"\n[Error] {e}")
+                    print(f"\n[Error] {type(e).__name__}: {e}")
+                    traceback.print_exc()
     print("\nGoodbye!")
 
 

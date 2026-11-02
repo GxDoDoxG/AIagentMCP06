@@ -8,8 +8,9 @@ common.py  共通輸出格式 v1.0
 流程：
   Server: make_envelope(...) -> to_mcp_result(...)        回傳給 Client
   Client: parse_envelope(result) -> print(env["display"])  給人看
-          log_run(env, user_input, model)                  存進 agent_runs.jsonl，寫 Verification Log 用
+          log_run(env, user_input, model)                  AGENT_RUNS_LOG=1 時寫入 agent_runs.jsonl
 """
+import os
 import json
 import re
 import uuid
@@ -126,7 +127,10 @@ def parse_envelope(result: dict) -> dict:
 
 
 def log_run(envelope: dict, user_input: str = "", model: str = ""):
-    """每次執行追加一行到 agent_runs.jsonl：使用者原話、模型、LLM 參數、輸出都在裡面"""
+    """只有 AGENT_RUNS_LOG=1 時才追加執行紀錄。"""
+    if os.getenv("AGENT_RUNS_LOG", "").strip().lower() not in {"1", "true", "yes"}:
+        return
+
     row = {
         "logged_at": datetime.now().isoformat(timespec="seconds"),
         "user_input": user_input,

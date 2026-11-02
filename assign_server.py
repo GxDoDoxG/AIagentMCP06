@@ -13,6 +13,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+
 from common import (
     check_envelope,
     error_envelope,
@@ -295,6 +297,8 @@ def handle_request(req: dict):
 
 def main():
     sys.stdin.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     for line in sys.stdin:
         line = line.strip()
         if not line:
