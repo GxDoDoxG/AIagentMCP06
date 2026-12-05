@@ -34,6 +34,7 @@ from common import (
     summarize_member_workload,
     to_mcp_result,
 )
+from write_guard import scan_object_for_injection
 
 AGENT = "assign"
 STATE_FILE = Path(__file__).with_name("project_state.json")
@@ -280,6 +281,14 @@ def ensure_list(value) -> list:
 def _process_assignments(args: dict, tool_name: str, apply_changes: bool) -> dict:
     if "_raw_arguments" in args:
         return error_envelope(AGENT, tool_name, "LLM 傳入的參數不是合法 JSON", args)
+    injection_hits = scan_object_for_injection(args)
+    if injection_hits:
+        return error_envelope(
+            AGENT,
+            tool_name,
+            "偵測到疑似提示注入指令，已拒絕操作：" + "；".join(injection_hits),
+            args,
+        )
 
     try:
         raw_state = load_state()
@@ -470,6 +479,14 @@ def suggest_assignments(args: dict) -> dict:
 def upsert_member(args: dict) -> dict:
     if "_raw_arguments" in args:
         return error_envelope(AGENT, "upsert_member", "LLM 傳入的參數不是合法 JSON", args)
+    injection_hits = scan_object_for_injection(args)
+    if injection_hits:
+        return error_envelope(
+            AGENT,
+            "upsert_member",
+            "偵測到疑似提示注入指令，已拒絕寫入：" + "；".join(injection_hits),
+            args,
+        )
 
     name = none_if_missing(args.get("name"))
     if name is None:

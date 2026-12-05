@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 from common import error_envelope, make_envelope, normalize_meeting, to_mcp_result  # common.py 要跟這個檔放同一層
+from write_guard import scan_object_for_injection
 
 DATA_FILE = Path(__file__).with_name("meetings.json")  # meetings.json next to this file
 NOTHING = "nothing"
@@ -129,6 +130,16 @@ def handle_request(req: dict):
         result = {"tools": TOOLS}
     elif method == "tools/call" and params.get("name") == "save_meeting":
         args = params.get("arguments") or {}
+        injection_hits = scan_object_for_injection(args)
+        if injection_hits:
+            env = error_envelope(
+                "meeting",
+                "save_meeting",
+                "偵測到疑似提示注入指令，已拒絕寫入：" + "；".join(injection_hits),
+                args,
+            )
+            result = to_mcp_result(env)
+            return {"jsonrpc": "2.0", "id": req_id, "result": result}
         try:
             meeting = save_meeting(args)
             env = make_envelope("meeting", "save_meeting",

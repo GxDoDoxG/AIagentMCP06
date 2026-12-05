@@ -188,7 +188,10 @@ def load_project_context(state_path: Path) -> str:
     tasks = state.get("tasks") or []
     workload = summarize_member_workload(tasks)
 
-    lines = ["Current project state:", "Members:"]
+    lines = [
+        "<project_state_data>",
+        "Members:",
+    ]
     if members:
         for member in members:
             if isinstance(member, dict):
@@ -226,6 +229,7 @@ def load_project_context(state_path: Path) -> str:
                 lines.append(f"- {task}")
     else:
         lines.append("- no tasks")
+    lines.append("</project_state_data>")
     return "\n".join(lines)
 
 

@@ -30,6 +30,7 @@ from common import (
     parse_date,
     to_mcp_result,
 )
+from write_guard import scan_object_for_injection
 
 AGENT = "progress"
 STATE_FILE = Path(__file__).with_name("project_state.json")
@@ -170,6 +171,11 @@ def candidates_text(tasks: list) -> str:
 
 # ===== 4. Tool 實作 =====
 def add_task(args: dict) -> dict:
+    injection_hits = scan_object_for_injection(args)
+    if injection_hits:
+        return error_envelope(
+            AGENT, "add_task", "偵測到疑似提示注入指令，已拒絕寫入：" + "；".join(injection_hits), args
+        )
     title = none_if_missing(args.get("title"))
     if title is None:
         return error_envelope(AGENT, "add_task", "缺少任務名稱 (title)", args)
@@ -199,6 +205,11 @@ def add_task(args: dict) -> dict:
 
 
 def update_task_status(args: dict) -> dict:
+    injection_hits = scan_object_for_injection(args)
+    if injection_hits:
+        return error_envelope(
+            AGENT, "update_task_status", "偵測到疑似提示注入指令，已拒絕寫入：" + "；".join(injection_hits), args
+        )
     key = none_if_missing(args.get("task"))
     status = none_if_missing(args.get("status"))
     evidence = none_if_missing(args.get("evidence"))

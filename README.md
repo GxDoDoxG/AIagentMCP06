@@ -12,6 +12,7 @@
 | 衝突調解 (`conflict`) | `conflict_server.py` | `conflict_client.py` | `mediate_conflict` |
 | 會議記錄 (`meeting`) | `mcp_server.py` | `mcp_client.py` | `save_meeting` |
 | 共用模組 | `common.py` | — | 共通信封、環境載入、格式驗證與執行紀錄 |
+| 寫入保護 | `write_guard.py` | `test_write_guard.py` | 提示注入阻擋、寫入意圖比對與寫檔前確認 |
 
 ## 環境安裝與設定
 
@@ -45,3 +46,13 @@
   python conflict_client.py
   python mcp_client.py
   ```
+- 執行寫入保護與提示注入測試：
+  ```bash
+  python test_write_guard.py
+  ```
+
+## 寫入保護與提示注入防護
+
+所有會修改 `project_state.json` 或 `meetings.json` 的工具（`assign_tasks`、`upsert_member`、`add_task`、`update_task_status`、`save_meeting`）均受 `write_guard.py` 保護：
+1. **提示注入攔截**：呼叫 LLM 前與寫檔前雙重檢查中英文提示注入指令（如忽略規則、角色劫持、強制欄位操作與間接注入），偵測到即直接阻擋。
+2. **寫入意圖比對與人工確認**：寫檔前會檢查原話是否真的提出修改要求，並印出變更摘要，必須由使用者明確輸入 `y` / `確認` 才會真正寫入檔案（可設 `WRITE_GUARD_MODE=strict` 在有意圖提醒時直接阻擋）。
