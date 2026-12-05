@@ -3,26 +3,39 @@ conflict_client.py  衝突調解 Agent 的 MCP Client (System 1)
 
 流程 (同 SCHEMA.md 第 1 節)：
   使用者輸入爭執描述 -> Cloudflare LLM 決定呼叫 mediate_conflict
-  -> conflict_server.py 回傳共通信封 -> 印出 display、存進 agent_runs.jsonl
+  -> conflict_server.py 回傳共通信封 -> 印出 display（設 AGENT_RUNS_LOG=1 時存進 agent_runs.jsonl）
 
+已改用官方 MCP SDK 進行完整 initialize 握手與通訊。
 執行：python conflict_client.py，輸入 exit 離開
 """
-import json
-import os
-import subprocess
+import asyncio
 import sys
 from pathlib import Path
 
-from dotenv import load_dotenv
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
 from openai import OpenAI
 
-from common import check_envelope, error_envelope, log_run, parse_envelope
+from common import (
+    check_envelope,
+    configure_stdio,
+    error_envelope,
+    get_cloudflare_credentials,
+    log_run,
+    parse_envelope,
+    parse_tool_arguments,
+)
+
+configure_stdio()
 
 BASE_DIR = Path(__file__).parent
-load_dotenv(BASE_DIR / ".env")
+ACCOUNT_ID, API_TOKEN = get_cloudflare_credentials(BASE_DIR)
 
 MODEL_NAME = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
-SERVER_PATH = BASE_DIR / "conflict_server.py"
+SERVER_PARAMS = StdioServerParameters(
+    command=sys.executable,
+    args=[str(BASE_DIR / "conflict_server.py")],
+)
 
 SYSTEM_PROMPT = """你是專題小組的「衝突調解 Agent」，立場中立，不偏袒任何一方。
 使用者會描述小組成員之間的爭執。請分析後呼叫 mediate_conflict 工具：
@@ -34,68 +47,20 @@ SYSTEM_PROMPT = """你是專題小組的「衝突調解 Agent」，立場中立�
 - evidence：從使用者描述中摘出支持你判斷的原句
 只根據描述中的事實分析，不要編造沒提到的細節。請用繁體中文。"""
 
-cf_account_id = os.getenv("CLOUDFLARE_ACCOUNT_ID")
-cf_api_token = os.getenv("CLOUDFLARE_API_TOKEN")
-if not cf_account_id or not cf_api_token:
-    raise ValueError("找不到 CLOUDFLARE_ACCOUNT_ID 或 CLOUDFLARE_API_TOKEN，請檢查 .env")
-
 llm = OpenAI(
-    base_url=f"https://api.cloudflare.com/client/v4/accounts/{cf_account_id}/ai/v1",
-    api_key=cf_api_token,
+    base_url=f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}/ai/v1",
+    api_key=API_TOKEN,
 )
 
 
-class MCPServer:
-    """用 subprocess 啟動 server，透過 stdin/stdout 傳 JSON-RPC"""
-
-    def __init__(self, path: Path):
-        self.proc = subprocess.Popen(
-            [sys.executable, str(path)],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, encoding="utf-8",
-        )
-        self.next_id = 1
-
-    def request(self, method: str, params: dict = None) -> dict:
-        req = {"jsonrpc": "2.0", "id": self.next_id, "method": method}
-        if params is not None:
-            req["params"] = params
-        self.next_id += 1
-        self.proc.stdin.write(json.dumps(req, ensure_ascii=False) + "\n")
-        self.proc.stdin.flush()
-        line = self.proc.stdout.readline()
-        if not line:
-            raise RuntimeError("Server 沒有回應：\n" + self.proc.stderr.read())
-        return json.loads(line)
-
-    def close(self):
-        self.proc.terminate()
-
-
-def to_llm_tools(mcp_tools: list) -> list:
-    """MCP 的 tool schema 轉成 OpenAI / Cloudflare function calling 格式"""
-    return [{
-        "type": "function",
-        "function": {"name": t["name"], "description": t["description"],
-                     "parameters": t["inputSchema"]},
-    } for t in mcp_tools]
-
-
-def parse_args(raw):
-    """LLM 回傳的 arguments 可能是 JSON 字串或 dict"""
-    if isinstance(raw, dict):
-        return raw
-    try:
-        return json.loads(raw or "{}")
-    except json.JSONDecodeError:
-        return {"_raw_arguments": raw}
-
-
-def handle_input(server: MCPServer, llm_tools: list, user_input: str):
-    response = llm.chat.completions.create(
+async def handle_input(session: ClientSession, llm_tools: list, user_input: str):
+    response = await asyncio.to_thread(
+        llm.chat.completions.create,
         model=MODEL_NAME,
-        messages=[{"role": "system", "content": SYSTEM_PROMPT},
-                  {"role": "user", "content": user_input}],
+        messages=[
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": user_input},
+        ],
         tools=llm_tools,
         tool_choice="auto",
     )
@@ -111,14 +76,13 @@ def handle_input(server: MCPServer, llm_tools: list, user_input: str):
         return
 
     for call in message.tool_calls:
-        args = parse_args(call.function.arguments)
-        reply = server.request("tools/call", {"name": call.function.name, "arguments": args})
-        if "error" in reply:
-            print(f"\nServer 錯誤：{reply['error']['message']}")
-            continue
-
-        env = parse_envelope(reply["result"])
+        args = parse_tool_arguments(call.function.arguments)
+        print(f"  [AI called] {call.function.name} {args}")
+        result = await session.call_tool(call.function.name, arguments=args)
+        env = parse_envelope(result.model_dump(by_alias=True))
         print("\n" + env["display"])
+        for w in env["warnings"]:
+            print(f"  [warning] {w}")
         log_run(env, user_input=user_input, model=MODEL_NAME)
 
         problems = check_envelope(env)
@@ -126,27 +90,43 @@ def handle_input(server: MCPServer, llm_tools: list, user_input: str):
             print("\n[格式問題] " + "；".join(problems))
 
 
-def main():
-    server = MCPServer(SERVER_PATH)
+async def main():
     try:
-        tools = server.request("tools/list")["result"]["tools"]
-        llm_tools = to_llm_tools(tools)
-        print("衝突調解 Agent 已啟動，可用工具：" + ", ".join(t["name"] for t in tools))
-        print("請描述小組成員之間的爭執（輸入 exit 離開）")
+        async with stdio_client(SERVER_PARAMS) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                mcp_tools = [t.model_dump(by_alias=True) for t in (await session.list_tools()).tools]
+                llm_tools = [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": t["name"],
+                            "description": t["description"],
+                            "parameters": t["inputSchema"],
+                        },
+                    }
+                    for t in mcp_tools
+                ]
 
-        while True:
-            user_input = input("\n> ").strip()
-            if user_input.lower() in ("exit", "quit"):
-                break
-            if not user_input:
-                continue
-            try:
-                handle_input(server, llm_tools, user_input)
-            except Exception as e:
-                print(f"\n執行失敗：{e}")
+                print("衝突調解 Agent 已啟動，可用工具：" + ", ".join(t["name"] for t in mcp_tools))
+                print("請描述小組成員之間的爭執（輸入 exit 離開）")
+
+                while True:
+                    try:
+                        user_input = input("\n> ").strip()
+                    except (EOFError, KeyboardInterrupt):
+                        break
+                    if user_input.lower() in ("exit", "quit"):
+                        break
+                    if not user_input:
+                        continue
+                    try:
+                        await handle_input(session, llm_tools, user_input)
+                    except Exception as e:
+                        print(f"\n執行失敗：{e}")
     finally:
-        server.close()
+        print("\nGoodbye!")
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())

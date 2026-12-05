@@ -5,9 +5,10 @@ team_client.py  專題小組協作助理：整合入口
   meeting   -> mcp_server.py       save_meeting
   progress  -> progress_server.py  add_task / update_task_status / get_progress_report
   conflict  -> conflict_server.py  mediate_conflict
-  assign    -> assign_server.py    (尚未實作；檔案出現後會自動掛上)
+  assign    -> assign_server.py    assign_tasks / suggest_assignments / get_team_and_tasks / upsert_member
 
 執行：python team_client.py，輸入 exit 離開
+（設環境變數 AGENT_RUNS_LOG=1 才會寫入 agent_runs.jsonl）
 """
 import asyncio
 import json
@@ -17,20 +18,24 @@ from contextlib import AsyncExitStack
 from datetime import datetime
 from pathlib import Path
 
-from dotenv import load_dotenv
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from openai import OpenAI
 
-from common import check_envelope, log_run, parse_envelope
+from common import (
+    check_envelope,
+    configure_stdio,
+    get_cloudflare_credentials,
+    load_project_context,
+    log_run,
+    parse_envelope,
+    parse_tool_arguments,
+)
+
+configure_stdio()
 
 BASE_DIR = Path(__file__).parent
-load_dotenv(BASE_DIR / ".env")
-
-ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID")
-API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN")
-if not ACCOUNT_ID or not API_TOKEN:
-    raise ValueError("找不到 CLOUDFLARE_ACCOUNT_ID 或 CLOUDFLARE_API_TOKEN，請檢查 .env")
+ACCOUNT_ID, API_TOKEN = get_cloudflare_credentials(BASE_DIR)
 
 llm = OpenAI(
     base_url=f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}/ai/v1",
@@ -42,15 +47,17 @@ SERVERS = {
     "meeting": "mcp_server.py",
     "progress": "progress_server.py",
     "conflict": "conflict_server.py",
-    "assign": "assign_server.py",  # 還沒做：檔案不存在就略過
+    "assign": "assign_server.py",
 }
 
-NOT_SUPPORTED = "抱歉，這個功能還沒有提供。目前支援：記錄會議、新增任務與回報進度、查詢進度、衝突調解。"
+NOT_SUPPORTED = (
+    "抱歉，這個功能還沒有提供。目前支援：記錄會議、新增任務與回報進度、查詢進度、衝突調解、任務分派與建議、成員設定與查詢團隊狀態。"
+)
 
 
 def today_info() -> str:
     now = datetime.now()
-    fixed = os.getenv("PROGRESS_TODAY")  # 與 progress_server 共用，測試時固定日期
+    fixed = os.getenv("PROGRESS_TODAY")  # 與 progress_server / assign_server 共用，測試時固定日期
     if fixed:
         now = datetime.strptime(fixed, "%Y-%m-%d")
     return f"{now:%Y-%m-%d} ({now:%A})"
@@ -59,7 +66,7 @@ def today_info() -> str:
 def system_prompt(has_assign: bool) -> str:
     lines = [
         f"You are the assistant of a student project team. Today is {today_info()}.",
-        "Pick exactly one tool that fits the user's message, or no tool if none fits:",
+        "Pick the tool that best fits the user's message, or no tool if none fits:",
         "- A meeting (time, place, members) to be recorded -> save_meeting.",
         "- A new task is mentioned -> add_task.",
         "- A member reports progress on an existing task -> update_task_status.",
@@ -67,12 +74,22 @@ def system_prompt(has_assign: bool) -> str:
         "- The user describes a dispute between team members -> mediate_conflict.",
     ]
     if has_assign:
-        lines.append("- The user wants tasks distributed among members -> use the assignment tool.")
+        lines += [
+            "- The user explicitly instructs to assign, reassign, or unassign existing tasks -> assign_tasks.",
+            "- The user asks for assignment advice, suggestions, or who should take a task (without saving) -> suggest_assignments.",
+            "- The user wants to add a team member or update a member's skills or weekly available hours -> upsert_member.",
+            "- The user asks who is on the team, member skills/hours/workload, or current team & task list -> get_team_and_tasks.",
+            "",
+            load_project_context(BASE_DIR / "project_state.json"),
+            "",
+        ]
     lines += [
         "Rules:",
         "- Copy names, places, task titles and quoted sentences exactly as the user wrote them, "
         "in the same language. Do not translate or rewrite them.",
-        '- If something is not mentioned, use "nothing". Do not guess.',
+        '- For text fields that are not mentioned, use "nothing". Do not guess.',
+        "- For assign_tasks / suggest_assignments, only assign tasks and members from the current project state above using exact task_id (e.g. t1); "
+        "pass [] for empty assignments or unassigned, and omit workload_after_hours if unknown.",
         "- Convert relative dates into YYYY-MM-DD (or YYYY-MM-DD HH:MM for meetings) based on today.",
         "- For mediate_conflict, only analyse facts stated by the user and answer in Traditional Chinese.",
         "- Greetings, questions about the schedule, and anything else: do not call any tool.",
@@ -93,19 +110,25 @@ def summarize(user_input: str, env: dict) -> str:
         model=MODEL_NAME,
         messages=[
             {"role": "system", "content": SUMMARY_PROMPT.format(today=today_info())},
-            {"role": "user",
-             "content": f"Question: {user_input}\n\nProgress data:\n{json.dumps(env['data'], ensure_ascii=False)}"},
+            {
+                "role": "user",
+                "content": f"Question: {user_input}\n\nProgress data:\n{json.dumps(env['data'], ensure_ascii=False)}",
+            },
         ],
     )
     return response.choices[0].message.content.strip()
 
 
 async def handle_input(routes: dict, llm_tools: list, has_assign: bool, user_input: str):
-    response = llm.chat.completions.create(
+    response = await asyncio.to_thread(
+        llm.chat.completions.create,
         model=MODEL_NAME,
-        messages=[{"role": "system", "content": system_prompt(has_assign)},
-                  {"role": "user", "content": user_input}],
-        tools=llm_tools, tool_choice="auto",
+        messages=[
+            {"role": "system", "content": system_prompt(has_assign)},
+            {"role": "user", "content": user_input},
+        ],
+        tools=llm_tools,
+        tool_choice="auto",
     )
     msg = response.choices[0].message
 
@@ -114,12 +137,7 @@ async def handle_input(routes: dict, llm_tools: list, has_assign: bool, user_inp
         return
 
     for tc in msg.tool_calls:
-        args = tc.function.arguments
-        if isinstance(args, str):
-            try:
-                args = json.loads(args or "{}")
-            except json.JSONDecodeError:
-                args = {"_raw_arguments": args}
+        args = parse_tool_arguments(tc.function.arguments)
         print(f"  [AI called] {tc.function.name} {args}")
 
         session = routes.get(tc.function.name)
@@ -133,7 +151,7 @@ async def handle_input(routes: dict, llm_tools: list, has_assign: bool, user_inp
             print(f"  [warning] {w}")
 
         if env["tool"] == "get_progress_report" and env["status"] == "ok":
-            summary = summarize(user_input, env)
+            summary = await asyncio.to_thread(summarize, user_input, env)
             env["data"]["summary"] = summary
             print("\n進度摘要:\n" + summary)
 
@@ -155,16 +173,25 @@ async def main():
             read, write = await stack.enter_async_context(stdio_client(params))
             session = await stack.enter_async_context(ClientSession(read, write))
             await session.initialize()
-            for t in (await session.list_tools()).tools:
-                if t.name in routes:
-                    raise RuntimeError(f"tool 名稱重複：{t.name}（{agent} 與其他 server 衝突）")
-                routes[t.name] = session
-                llm_tools.append({"type": "function", "function": {
-                    "name": t.name, "description": t.description, "parameters": t.input_schema}})
+            for tool in (await session.list_tools()).tools:
+                t = tool.model_dump(by_alias=True)
+                if t["name"] in routes:
+                    raise RuntimeError(f"tool 名稱重複：{t['name']}（{agent} 與其他 server 衝突）")
+                routes[t["name"]] = session
+                llm_tools.append(
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": t["name"],
+                            "description": t["description"],
+                            "parameters": t["inputSchema"],
+                        },
+                    }
+                )
 
-        has_assign = (BASE_DIR / SERVERS["assign"]).exists()
+        has_assign = "assign_tasks" in routes
         print("專題小組協作助理已啟動，可用工具：" + ", ".join(routes))
-        print("範例：下週五前小美要做簡報 / 登入 API 我做完了 / 目前進度如何？ / 小明和小華在吵分工")
+        print("範例：下週五前小美要做簡報 / 登入 API 我做完了 / 目前進度如何？ / 把 t5 分給小美 / 小明和小華在吵分工")
 
         while True:
             try:
@@ -184,4 +211,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-

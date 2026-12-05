@@ -2,12 +2,15 @@
 assign_client.py  任務指派 Agent (System 1)
 
 使用官方 MCP SDK 啟動 assign_server.py，並由 Cloudflare Workers AI 根據 project_state.json
-裡的成員技能與可用時數，自動判斷是否要呼叫 assign_tasks。
+裡的成員技能、每週可用時數與目前任務負載，自動判斷要呼叫：
+  - assign_tasks         正式分派或取消指派任務
+  - suggest_assignments  產生分派建議（不寫入檔案）
+  - get_team_and_tasks   查詢團隊與任務現況
+  - upsert_member        新增或更新成員技能與每週可用時數
 
-每次執行都透過 common.py 的 parse_envelope() 解析，並用 log_run() 寫入 agent_runs.jsonl。
+每次執行都透過 common.py 的 parse_envelope() 解析，並在 AGENT_RUNS_LOG=1 時寫入 agent_runs.jsonl。
 """
 import asyncio
-import json
 import os
 import sys
 import traceback
@@ -17,29 +20,24 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 
-for stream in (sys.stdin, sys.stdout, sys.stderr):
-    if hasattr(stream, "reconfigure"):
-        stream.reconfigure(encoding="utf-8", errors="replace")
-
-from dotenv import load_dotenv
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from openai import OpenAI
 
-from common import log_run, parse_envelope
+from common import (
+    check_envelope,
+    configure_stdio,
+    get_cloudflare_credentials,
+    load_project_context,
+    log_run,
+    parse_envelope,
+    parse_tool_arguments,
+)
+
+configure_stdio()
 
 BASE_DIR = Path(__file__).parent
-GLOBAL_ENV_PATH = Path("D:/") / ".env"
-load_dotenv(GLOBAL_ENV_PATH, override=True)
-
-ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID")
-API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN")
-if not ACCOUNT_ID or not API_TOKEN:
-    raise ValueError("CLOUDFLARE_ACCOUNT_ID or CLOUDFLARE_API_TOKEN not found in .env!")
-if not API_TOKEN.isascii():
-    raise ValueError(
-        "CLOUDFLARE_API_TOKEN must contain ASCII characters only; check for smart quotes or pasted non-ASCII text."
-    )
+ACCOUNT_ID, API_TOKEN = get_cloudflare_credentials(BASE_DIR)
 
 llm = OpenAI(
     base_url=f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}/ai/v1",
@@ -47,7 +45,7 @@ llm = OpenAI(
 )
 MODEL_NAME = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
 
-NOT_SUPPORTED = "抱歉，這個功能還沒有提供。目前只能協助任務分派與查詢團隊狀態。"
+NOT_SUPPORTED = "抱歉，這個功能還沒有提供。目前只能協助任務分派、分派建議、成員設定與查詢團隊狀態。"
 SERVER_PARAMS = StdioServerParameters(
     command=sys.executable,
     args=[str(BASE_DIR / "assign_server.py")],
@@ -62,63 +60,23 @@ def today_info() -> str:
     return f"{now:%Y-%m-%d} ({now:%A})"
 
 
-def load_project_context() -> str:
-    state_path = BASE_DIR / "project_state.json"
-    if not state_path.exists():
-        return "project_state.json 尚未建立。請先建立 members 和 tasks 資料。"
-
-    try:
-        state = json.loads(state_path.read_text(encoding="utf-8"))
-    except Exception:
-        return "project_state.json 讀取失敗，請確認 JSON 格式正確。"
-
-    members = state.get("members") or []
-    tasks = state.get("tasks") or []
-
-    lines = ["Current project state:"]
-    if members:
-        for member in members:
-            if isinstance(member, dict):
-                name = member.get("name") or member.get("member") or "unknown"
-                skills = member.get("skills") or member.get("skill") or []
-                hours = member.get("available_hours")
-                if hours is None:
-                    hours = member.get("hours")
-                lines.append(f"- {name}: skills={skills}, available_hours={hours}")
-            else:
-                lines.append(f"- {member}")
-    else:
-        lines.append("- no members")
-
-    lines.append("Tasks:")
-    if tasks:
-        for task in tasks:
-            if isinstance(task, dict):
-                tid = task.get("id") or "unknown"
-                title = task.get("title") or "untitled"
-                owner = task.get("owner") or "unassigned"
-                status = task.get("status") or "todo"
-                lines.append(f"- {tid}: {title} | owner={owner} | status={status}")
-            else:
-                lines.append(f"- {task}")
-    else:
-        lines.append("- no tasks")
-    return "\n".join(lines)
-
-
 def system_prompt() -> str:
+    context = load_project_context(BASE_DIR / "project_state.json")
     return (
-        f"You are a project assignment assistant. Today is {today_info()}\n"
-        "Use the current project state below to decide when to call a tool:\n"
-        f"{load_project_context()}\n\n"
+        f"You are a project assignment assistant. Today is {today_info()}.\n"
+        "Use the current project state below to decide which tool to call:\n"
+        f"{context}\n\n"
         "Rules:\n"
-        "- If the user asks to assign tasks to members, call assign_tasks.\n"
-        "- If the user asks for the current team or tasks list, call get_team_and_tasks.\n"
-        "- Only assign tasks that exist in project_state.json; do not invent tasks or member names.\n"
-        "- Copy names, task titles, and reasons exactly as the user wrote them, in the same language.\n"
-        "- For any missing value, use 'nothing'.\n"
+        "- If the user explicitly instructs to assign, reassign, or unassign tasks, call assign_tasks.\n"
+        "- If the user asks for advice, suggestions, or who is best suited for a task without asking to save immediately, call suggest_assignments.\n"
+        "- If the user wants to add a new team member or update a member's skills or weekly available hours, call upsert_member.\n"
+        "- If the user asks for the current team, skills, workload, available hours, or tasks list, call get_team_and_tasks.\n"
+        "- Only assign tasks and members that exist in project_state.json; use the exact task_id (e.g. t1) and member name.\n"
+        "- Balance skills, available_hours_per_week, active_tasks, priority, and due dates when deciding assignments.\n"
+        "- Copy names, task titles, and reasons in the same language as the user.\n"
+        "- For assign_tasks / suggest_assignments, pass [] for assignments or unassigned when empty; omit workload_after_hours if it is unknown (do not pass strings like 'nothing' for numbers).\n"
         "- Convert relative dates into YYYY-MM-DD if needed.\n"
-        "- If the message is not about assignment or project state, do not call any tool."
+        "- If the message is not about assignment, team members, or project state, do not call any tool."
     )
 
 
@@ -127,7 +85,8 @@ async def handle_input(session: ClientSession, tools: list, user_input: str):
         {"role": "system", "content": system_prompt()},
         {"role": "user", "content": user_input},
     ]
-    response = llm.chat.completions.create(
+    response = await asyncio.to_thread(
+        llm.chat.completions.create,
         model=MODEL_NAME,
         messages=messages,
         tools=tools,
@@ -140,12 +99,7 @@ async def handle_input(session: ClientSession, tools: list, user_input: str):
         return
 
     for tc in msg.tool_calls:
-        args = tc.function.arguments
-        if isinstance(args, str):
-            try:
-                args = json.loads(args or "{}")
-            except json.JSONDecodeError:
-                args = {"_raw_arguments": args}
+        args = parse_tool_arguments(tc.function.arguments)
         print(f"  [AI called] {tc.function.name} {args}")
 
         result = await session.call_tool(tc.function.name, arguments=args)
@@ -154,6 +108,9 @@ async def handle_input(session: ClientSession, tools: list, user_input: str):
         for w in env["warnings"]:
             print(f"  [warning] {w}")
         log_run(env, user_input=user_input, model=MODEL_NAME)
+        problems = check_envelope(env)
+        if problems:
+            print("\n[格式問題] " + "；".join(problems))
 
 
 async def main():
@@ -174,7 +131,9 @@ async def main():
             ]
 
             print("任務指派助理已啟動，輸入 exit 離開。")
-            print("範例：請把登入 API 這個任務分給小美，原因是她最熟悉認證，工作量 3 小時")
+            print("範例：請把 t5 分給小美，原因是她熟悉剪輯，指派後總工時 6 小時")
+            print("      你覺得 t5 比較適合分給誰？")
+            print("      新增組員阿傑，會 Python 和測試，每週可用 8 小時")
             print("      目前誰在負責哪些任務？")
 
             while True:

@@ -9,7 +9,7 @@ Progress Tracking MCP Client - System 1 (進度追蹤 Agent)
      - 組員回報進度      -> update_task_status
      - 詢問進度或風險    -> get_progress_report，之後再叫 LLM 依結果寫一段進度摘要
      - 其他              -> 不呼叫 tool，回覆「功能尚未提供」
-4. 每次執行都用 log_run() 存到 agent_runs.jsonl，寫 Verification Log 時直接翻這個檔案
+4. 每次執行可透過 log_run() 存到 agent_runs.jsonl（設 AGENT_RUNS_LOG=1 啟用），寫 Verification Log 時直接翻這個檔案
 
 System 1 刻意不加驗證：LLM 填的參數、寫的摘要都直接採用。
 """
@@ -20,20 +20,26 @@ import os
 # import subprocess  # 舊版（手寫 JSON-RPC）才需要
 import sys
 from datetime import datetime
+from pathlib import Path
 
-from dotenv import load_dotenv
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from openai import OpenAI
 
-from common import log_run, parse_envelope
+from common import (
+    check_envelope,
+    configure_stdio,
+    get_cloudflare_credentials,
+    log_run,
+    parse_envelope,
+    parse_tool_arguments,
+)
+
+configure_stdio()
 
 # ===== 1. 設定 =====
-load_dotenv()
-ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID")
-API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN")
-if not ACCOUNT_ID or not API_TOKEN:
-    raise ValueError("CLOUDFLARE_ACCOUNT_ID or CLOUDFLARE_API_TOKEN not found in .env!")
+BASE_DIR = Path(__file__).parent
+ACCOUNT_ID, API_TOKEN = get_cloudflare_credentials(BASE_DIR)
 
 llm = OpenAI(
     base_url=f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}/ai/v1",
@@ -139,8 +145,12 @@ async def handle_input(session: ClientSession, tools: list, user_input: str):
         {"role": "system", "content": system_prompt()},
         {"role": "user", "content": user_input},
     ]
-    response = llm.chat.completions.create(
-        model=MODEL_NAME, messages=messages, tools=tools, tool_choice="auto",
+    response = await asyncio.to_thread(
+        llm.chat.completions.create,
+        model=MODEL_NAME,
+        messages=messages,
+        tools=tools,
+        tool_choice="auto",
     )
     msg = response.choices[0].message
 
@@ -149,9 +159,7 @@ async def handle_input(session: ClientSession, tools: list, user_input: str):
         return
 
     for tc in msg.tool_calls:
-        args = tc.function.arguments
-        if isinstance(args, str):
-            args = json.loads(args)
+        args = parse_tool_arguments(tc.function.arguments)
         print(f"  [AI called] {tc.function.name} {args}")
 
         # result = server.request("tools/call", {"name": tc.function.name, "arguments": args})  # 舊版
@@ -163,11 +171,14 @@ async def handle_input(session: ClientSession, tools: list, user_input: str):
             print(f"  [warning] {w}")
 
         if env["tool"] == "get_progress_report" and env["status"] == "ok":
-            summary = summarize(user_input, env)
+            summary = await asyncio.to_thread(summarize, user_input, env)
             env["data"]["summary"] = summary  # 摘要由 Client 的 LLM 產生，一併存進 log
             print("\n進度摘要:\n" + summary)
 
         log_run(env, user_input=user_input, model=MODEL_NAME)
+        problems = check_envelope(env)
+        if problems:
+            print("\n[格式問題] " + "；".join(problems))
 
 
 # ===== 4. 主程式 =====

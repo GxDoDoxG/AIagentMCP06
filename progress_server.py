@@ -27,6 +27,7 @@ from common import (
     error_envelope,
     make_envelope,
     none_if_missing,
+    parse_date,
     to_mcp_result,
 )
 
@@ -99,20 +100,14 @@ def today() -> date:
     return date.fromisoformat(override) if override else date.today()
 
 
-def parse_date(value):
-    """YYYY-MM-DD 字串轉 date；格式不對回傳 None"""
-    try:
-        return date.fromisoformat(str(value))
-    except (TypeError, ValueError):
-        return None
-
-
 def load_state() -> dict:
     state = {}
     if STATE_FILE.exists():
         text = STATE_FILE.read_text(encoding="utf-8-sig").strip()  # 也接受 Windows 記事本的 BOM
         if text:
             state = json.loads(text)
+            if not isinstance(state, dict):
+                raise ValueError("project_state.json 根節點必須是 JSON 物件")
     state.setdefault("members", [])
     state.setdefault("tasks", [])
     return state
@@ -123,7 +118,11 @@ def save_state(state: dict):
 
 
 def next_task_id(tasks: list) -> str:
-    nums = [int(t["id"][1:]) for t in tasks if str(t.get("id", "")).startswith("t") and str(t["id"])[1:].isdigit()]
+    nums = [
+        int(str(t["id"])[1:])
+        for t in tasks
+        if isinstance(t, dict) and str(t.get("id", "")).startswith("t") and str(t["id"])[1:].isdigit()
+    ]
     return f"t{max(nums, default=0) + 1}"
 
 
@@ -132,12 +131,18 @@ def find_tasks(tasks: list, key: str) -> list:
     key = key.strip()
     m = re.fullmatch(r"[tT]?(\d+)", key)
     if m:
-        return [t for t in tasks if t["id"] == f"t{int(m.group(1))}"]
+        target = f"t{int(m.group(1))}"
+        return [t for t in tasks if isinstance(t, dict) and str(t.get("id", "")).lower() == target]
     low = key.lower()
-    exact = [t for t in tasks if t["title"].lower() == low]
+    exact = [t for t in tasks if isinstance(t, dict) and str(t.get("title", "")).lower() == low]
     if exact:
         return exact
-    return [t for t in tasks if low in t["title"].lower() or t["title"].lower() in low]
+    return [
+        t
+        for t in tasks
+        if isinstance(t, dict)
+        and (low in str(t.get("title", "")).lower() or str(t.get("title", "")).lower() in low)
+    ]
 
 
 # ===== 3. 顯示用的格式化 =====
@@ -152,9 +157,10 @@ def days_text(days):
 
 
 def task_line(t: dict) -> str:
+    status = t.get("status", "todo")
     return " | ".join([
-        t["id"], t["title"], t.get("owner") or "未指派",
-        t.get("due") or "無期限", STATUS_LABEL.get(t["status"], str(t["status"])),
+        str(t.get("id") or "unknown"), str(t.get("title") or "untitled"), t.get("owner") or "未指派",
+        t.get("due") or "無期限", STATUS_LABEL.get(status, str(status)),
     ])
 
 
@@ -168,7 +174,10 @@ def add_task(args: dict) -> dict:
     if title is None:
         return error_envelope(AGENT, "add_task", "缺少任務名稱 (title)", args)
 
-    state = load_state()
+    try:
+        state = load_state()
+    except (json.JSONDecodeError, ValueError, OSError) as e:
+        return error_envelope(AGENT, "add_task", f"無法讀取 project_state.json：{e}", args)
     task = {
         "id": next_task_id(state["tasks"]),
         "title": title,
@@ -200,46 +209,55 @@ def update_task_status(args: dict) -> dict:
         return error_envelope(AGENT, "update_task_status",
                               f"狀態 {status!r} 不合法，必須是 {' / '.join(TASK_STATUSES)}", args)
 
-    state = load_state()
+    try:
+        state = load_state()
+    except (json.JSONDecodeError, ValueError, OSError) as e:
+        return error_envelope(AGENT, "update_task_status", f"無法讀取 project_state.json：{e}", args)
     matches = find_tasks(state["tasks"], key)
     if not matches:
         return error_envelope(AGENT, "update_task_status",
                               f"找不到任務「{key}」。目前的任務：\n{candidates_text(state['tasks'])}", args)
     if len(matches) > 1:
         return make_envelope(AGENT, "update_task_status", status="needs_clarification",
-                             data={"candidates": [t["id"] for t in matches]},
+                             data={"candidates": [t.get("id") for t in matches]},
                              display=f"「{key}」符合多個任務，請指定任務編號：\n{candidates_text(matches)}",
                              input_summary=f"更新「{key}」但有多個符合", arguments=args)
 
     task = matches[0]
-    previous = task["status"]
+    previous = task.get("status", "todo")
     warnings = []
     if previous == "done" and status != "done":
-        warnings.append(f"任務 {task['id']} 原本已完成，被改回 {status}")
+        warnings.append(f"任務 {task.get('id')} 原本已完成，被改回 {status}")
     if previous == status:
-        warnings.append(f"任務 {task['id']} 的狀態沒有變化 ({status})")
+        warnings.append(f"任務 {task.get('id')} 的狀態沒有變化 ({status})")
     if evidence is None:
         warnings.append("沒有附上回報原句，無法追溯依據")
 
     task["status"] = status
-    task["evidence"] = evidence
+    if evidence is not None:
+        task["evidence"] = evidence
     task["updated_at"] = today().isoformat()
     save_state(state)
 
+    prev_label = STATUS_LABEL.get(previous, str(previous))
     display = "\n".join([
-        f"任務 {task['id']} 已更新：{STATUS_LABEL[previous]} -> {STATUS_LABEL[status]}",
+        f"任務 {task.get('id')} 已更新：{prev_label} -> {STATUS_LABEL[status]}",
         "-" * 40, task_line(task), f"回報原句: {evidence or '無'}", "-" * 40,
     ])
     return make_envelope(AGENT, "update_task_status",
                          data={"task": task, "previous_status": previous}, display=display,
-                         input_summary=f"{task['id']} {task['title']} -> {status}",
+                         input_summary=f"{task.get('id') or 'unknown'} {task.get('title') or 'untitled'} -> {status}",
                          warnings=warnings, arguments=args)
 
 
 def get_progress_report(args: dict) -> dict:
     owner = none_if_missing(args.get("owner"))
     ref = today()
-    tasks = load_state()["tasks"]
+    try:
+        raw_tasks = load_state()["tasks"]
+    except (json.JSONDecodeError, ValueError, OSError) as e:
+        return error_envelope(AGENT, "get_progress_report", f"無法讀取 project_state.json：{e}", args)
+    tasks = [t for t in raw_tasks if isinstance(t, dict)]
     if owner is not None:
         tasks = [t for t in tasks if (t.get("owner") or "").lower() == owner.lower()]
 
@@ -247,11 +265,11 @@ def get_progress_report(args: dict) -> dict:
     for t in tasks:
         due, upd = parse_date(t.get("due")), parse_date(t.get("updated_at"))
         updates.append({
-            "task_id": t["id"],
-            "title": t["title"],
+            "task_id": t.get("id") or "unknown",
+            "title": t.get("title") or "untitled",
             "owner": t.get("owner"),
             "due": t.get("due"),
-            "status": t["status"],
+            "status": t.get("status") or "todo",
             "days_to_due": (due - ref).days if due else None,
             "days_since_update": (ref - upd).days if upd else None,
             "evidence": t.get("evidence"),
@@ -291,6 +309,8 @@ HANDLERS = {
 
 # ===== 5. JSON-RPC 處理 =====
 def handle_request(req: dict):
+    if not isinstance(req, dict):
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
     if "id" not in req:  # notification (例如 notifications/initialized) 不回覆
         return None
 
@@ -323,13 +343,16 @@ def main():
         line = line.strip()
         if not line:
             continue
-        req = {}
+        req = None
         try:
             req = json.loads(line)
             res = handle_request(req)
+        except json.JSONDecodeError:
+            res = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
         except Exception as e:  # 回報錯誤而不是崩潰，避免 Client 一直等待
             print(f"[server error] {e!r}", file=sys.stderr)
-            res = {"jsonrpc": "2.0", "id": req.get("id"), "error": {"code": -32603, "message": str(e)}}
+            req_id = req.get("id") if isinstance(req, dict) else None
+            res = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32603, "message": str(e)}}
         if res:
             # 預設 ensure_ascii=True，每行都是純 ASCII，不會因 Windows 編碼不同而亂碼
             print(json.dumps(res), flush=True)

@@ -10,7 +10,7 @@ System 1 原則：不驗證內容對錯，讓 AI 的缺陷自然出現 (見 SCHE
 import json
 import sys
 
-from common import make_envelope, error_envelope, to_mcp_result
+from common import configure_stdio, error_envelope, make_envelope, parse_bool, to_mcp_result
 
 AGENT = "conflict"
 
@@ -91,7 +91,7 @@ def mediate_conflict(args: dict) -> dict:
         "issue_summary": str(args.get("issue_summary") or "").strip(),
         "root_causes": [str(c).strip() for c in as_list(args.get("root_causes")) if str(c).strip()],
         "suggestions": [s for s in as_list(args.get("suggestions")) if isinstance(s, dict)],
-        "escalate_to_teacher": bool(args.get("escalate_to_teacher", False)),
+        "escalate_to_teacher": parse_bool(args.get("escalate_to_teacher"), default=False),
         "evidence": [str(e).strip() for e in as_list(args.get("evidence")) if str(e).strip()],
     }
     return make_envelope(
@@ -104,6 +104,8 @@ def mediate_conflict(args: dict) -> dict:
 
 
 def handle_request(request: dict) -> dict:
+    if not isinstance(request, dict):
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
     if "id" not in request:  # notification (例如 notifications/initialized) 不回覆
         return None
 
@@ -139,17 +141,23 @@ def handle_request(request: dict) -> dict:
 
 def main():
     # Windows 預設編碼不是 UTF-8，統一設定避免中文亂碼
-    sys.stdin.reconfigure(encoding="utf-8")
-    sys.stdout.reconfigure(encoding="utf-8")
+    configure_stdio()
     for line in sys.stdin:
         line = line.strip()
         if not line:
             continue
+        req = None
         try:
-            response = handle_request(json.loads(line))
+            req = json.loads(line)
+            response = handle_request(req)
         except json.JSONDecodeError:
             response = {"jsonrpc": "2.0", "id": None,
                         "error": {"code": -32700, "message": "Parse error"}}
+        except Exception as e:
+            print(f"[server error] {e!r}", file=sys.stderr)
+            req_id = req.get("id") if isinstance(req, dict) else None
+            response = {"jsonrpc": "2.0", "id": req_id,
+                        "error": {"code": -32603, "message": str(e)}}
         if response:
             sys.stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
             sys.stdout.flush()

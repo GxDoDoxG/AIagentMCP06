@@ -12,25 +12,30 @@ Meeting Notes MCP Client - Step 1 (minimal version)
 """
 import asyncio
 # import itertools   # 舊版（手寫 JSON-RPC）才需要
-import json
 import os
 # import subprocess  # 舊版（手寫 JSON-RPC）才需要
 import sys
 from datetime import datetime
+from pathlib import Path
 
-from dotenv import load_dotenv
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from openai import OpenAI
 
-from common import parse_envelope, log_run
+from common import (
+    check_envelope,
+    configure_stdio,
+    get_cloudflare_credentials,
+    log_run,
+    parse_envelope,
+    parse_tool_arguments,
+)
+
+configure_stdio()
 
 # ===== 1. Settings =====
-load_dotenv()
-ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID")
-API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN")
-if not ACCOUNT_ID or not API_TOKEN:
-    raise ValueError("CLOUDFLARE_ACCOUNT_ID or CLOUDFLARE_API_TOKEN not found in .env!")
+BASE_DIR = Path(__file__).parent
+ACCOUNT_ID, API_TOKEN = get_cloudflare_credentials(BASE_DIR)
 
 llm = OpenAI(
     base_url=f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}/ai/v1",
@@ -40,17 +45,18 @@ MODEL_NAME = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
 
 NOT_SUPPORTED = "Sorry, this feature is not available yet. For now I can only record meetings."
 
-now = datetime.now()
-SYSTEM_PROMPT = (
-    f"You are a meeting notes assistant. It is now {now:%Y-%m-%d %H:%M} ({now:%A}).\n"
-    "If the user's message describes a meeting that should be recorded, call save_meeting:\n"
-    "- Extract the outline, start time, end time, location, and members.\n"
-    "- Copy names, places, and topics exactly as the user wrote them, in the same language. "
-    "Do not translate or rewrite them.\n"
-    '- If something is not mentioned, use "nothing". Do not guess.\n'
-    '- Convert relative times like "tomorrow at 3 PM" into YYYY-MM-DD HH:MM based on the current date.\n'
-    "If the message is not about recording a meeting, do not call any tool."
-)
+def system_prompt() -> str:
+    now = datetime.now()
+    return (
+        f"You are a meeting notes assistant. It is now {now:%Y-%m-%d %H:%M} ({now:%A}).\n"
+        "If the user's message describes a meeting that should be recorded, call save_meeting:\n"
+        "- Extract the outline, start time, end time, location, and members.\n"
+        "- Copy names, places, and topics exactly as the user wrote them, in the same language. "
+        "Do not translate or rewrite them.\n"
+        '- If something is not mentioned, use "nothing". Do not guess.\n'
+        '- Convert relative times like "tomorrow at 3 PM" into YYYY-MM-DD HH:MM based on the current date.\n'
+        "If the message is not about recording a meeting, do not call any tool."
+    )
 
 
 # ===== 2. Talking to the MCP server =====
@@ -100,10 +106,11 @@ SERVER_PARAMS = StdioServerParameters(
 # def handle_input(server: MCPServer, tools: list, user_input: str):  # 舊版
 async def handle_input(session: ClientSession, tools: list, user_input: str):
     messages = [  # Every line is handled on its own, so details from earlier meetings can't leak in
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": system_prompt()},
         {"role": "user", "content": user_input},
     ]
-    response = llm.chat.completions.create(
+    response = await asyncio.to_thread(
+        llm.chat.completions.create,
         model=MODEL_NAME,
         messages=messages,
         tools=tools,
@@ -116,9 +123,7 @@ async def handle_input(session: ClientSession, tools: list, user_input: str):
         return
 
     for tc in msg.tool_calls:
-        args = tc.function.arguments
-        if isinstance(args, str):  # Usually a JSON string, but some providers send a dict
-            args = json.loads(args)
+        args = parse_tool_arguments(tc.function.arguments)
         print(f"  [AI called] {tc.function.name} {args}")
         # result = server.request("tools/call", {"name": tc.function.name, "arguments": args})  # 舊版
         result = await session.call_tool(tc.function.name, arguments=args)
@@ -126,6 +131,9 @@ async def handle_input(session: ClientSession, tools: list, user_input: str):
         env = parse_envelope(result)
         print("\n" + env["display"])  # The table the server built
         log_run(env, user_input=user_input, model=MODEL_NAME)
+        problems = check_envelope(env)
+        if problems:
+            print("\n[格式問題] " + "；".join(problems))
 
 
 # ===== 4. Main program =====
