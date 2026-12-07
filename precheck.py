@@ -265,8 +265,12 @@ FIELD_SPECS = {
     "mediate_conflict": [
         Field("parties", "衝突成員", "names"),
     ],
+    "upsert_member": [
+        Field("name", "成員姓名", "name", required=True),
+    ],
 }
-# assign_tasks 的負責人在 assignments 陣列裡，另外處理 (見 _check_assign)
+# assign_tasks / suggest_assignments 的負責人在 assignments 陣列裡，另外處理 (見 _check_assign)
+ASSIGN_TOOLS = ("assign_tasks", "suggest_assignments")
 
 
 @dataclass
@@ -421,7 +425,7 @@ def _check_datetime(f: Field, value, text, today, start_issue_free=True) -> list
 
 
 def load_known_names() -> set:
-    """assign_tasks 會依 project_state.json 的成員名單分工，那些名字也算有來源"""
+    """assign_tasks / suggest_assignments 會依 project_state.json 的成員名單分工，那些名字也算有來源"""
     try:
         state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
@@ -449,7 +453,7 @@ def check_args(tool: str, args: dict, user_input: str, today: date = None,
                skip: set = frozenset(), known_names=None) -> list:
     """只檢查，不修改；回傳 Issue 清單，空清單代表通過"""
     today = today or get_today()
-    if tool == "assign_tasks":
+    if tool in ASSIGN_TOOLS:
         names = load_known_names() if known_names is None else known_names
         return [i for i in _check_assign(args, user_input, names) if i.field not in skip]
 
@@ -521,6 +525,8 @@ def _prompt_text(issue: Issue) -> str:
         lines.append(f"       「{issue.item}」是誰？請輸入姓名")
     elif issue.suggestion:
         lines.append(f"       直接按 Enter 採用 {issue.suggestion}，或輸入正確的值")
+    elif issue.item is not None and issue.required:
+        lines.append("       請輸入正確姓名")
     elif issue.item is not None:
         lines.append("       請輸入正確姓名，直接按 Enter 會刪除這個名字")
     elif issue.required:
@@ -534,7 +540,10 @@ def _prompt_text(issue: Issue) -> str:
 def _answer_for(issue: Issue, spec_kind: str, args: dict, ask, today, show):
     """反覆詢問直到得到可用的答案；回傳 (ok, value)，ok=False 代表使用者取消"""
     while True:
-        answer = ask(_prompt_text(issue)).strip()
+        try:
+            answer = ask(_prompt_text(issue)).strip()
+        except (EOFError, KeyboardInterrupt):
+            return False, None
         if answer.lower() in CANCEL_WORDS:
             return False, None
         if not answer:
@@ -566,7 +575,7 @@ def _answer_for(issue: Issue, spec_kind: str, args: dict, ask, today, show):
 
 
 def _kind_of(tool: str, field_name: str) -> str:
-    if tool == "assign_tasks":
+    if tool in ASSIGN_TOOLS:
         return "name"
     base = field_name.split("[")[0]
     for f in FIELD_SPECS.get(tool, []):
@@ -584,7 +593,7 @@ def run_precheck(tool: str, args: dict, user_input: str, ask=input, show=print,
     """
     today = today or get_today()
     args = dict(args or {})
-    if tool == "assign_tasks":
+    if tool in ASSIGN_TOOLS:
         args["assignments"] = [dict(a) if isinstance(a, dict) else a
                                for a in args.get("assignments") or []]
     confirmed = set()
@@ -602,7 +611,7 @@ def run_precheck(tool: str, args: dict, user_input: str, ask=input, show=print,
             if not ok:
                 return None, found
             _set_value(args, issue, value)
-            if "[" in issue.field and tool != "assign_tasks":
+            if "[" in issue.field and tool not in ASSIGN_TOOLS:
                 # 名字清單改過後索引會變，改用「答案已確認」的方式：把答案加進原話
                 if value:
                     user_input = f"{user_input}\n{value}"

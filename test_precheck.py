@@ -132,6 +132,16 @@ check("assign 名單外的人", kinds("assign_tasks",
       {"assignments": [{"task_id": "t1", "owner": "路人"}], "unassigned": []}, "幫我們分工"),
       [("assignments[0].owner", "name_mismatch")])
 
+check("suggest 名單內的人", [(i.field, i.kind) for i in check_args(
+    "suggest_assignments", {"assignments": [{"task_id": "t1", "owner": "小美"}], "unassigned": []},
+    "誰適合做 t1？", TODAY, known_names={"小美"})], [])
+check("suggest 名單外的人", kinds("suggest_assignments",
+      {"assignments": [{"task_id": "t1", "owner": "路人"}], "unassigned": []}, "誰適合做 t1？"),
+      [("assignments[0].owner", "name_mismatch")])
+check("新增成員正確", kinds("upsert_member", {"name": "阿豪", "skills": ["後端"]}, "新增成員阿豪，會後端"), [])
+check("新增成員名字被翻譯", kinds("upsert_member", {"name": "Ahao"}, "新增成員阿豪"),
+      [("name", "name_mismatch")])
+
 # ===== 7. 詢問使用者並修正 =====
 args, issues = run_precheck("add_task", {"title": "簡報", "owner": "小美", "due": "2026-12-04",
                                          "priority": "nothing", "evidence": "下週五前小美要做簡報"},
