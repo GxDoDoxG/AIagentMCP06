@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}批准{% endblock %}
+{% block content %}
+<h3 class="mb-3">等你批准的</h3>
+<p class="text-muted small">不能批准自己有參加的；組長交的已經直接批准，不會出現在這裡。</p>
+{% for a in items %}
+<div class="card mb-2 lv-border-{{ a.level or 'personal' }}">
+  <div class="card-body">
+    <div class="d-flex flex-wrap gap-2 align-items-baseline">
+      <span class="badge lv-{{ a.level or 'personal' }}">{{ kind_names.get(a.kind, a.kind) }}</span>
+      <h5 class="mb-0">{{ a.title }}</h5>
+      <span class="text-muted small">交的時間 {{ a.submitted_at or a.updated_at }}</span>
+      {% if a.on_time is sameas false %}<span class="badge text-bg-warning">遲交</span>{% endif %}
+    </div>
+    <div class="small mt-1">參加：{% for p in people_of(a.id) %}{{ name(p) }}{% if not loop.last %}、{% endif %}{% endfor %}
+      {% if a.due %}　期限 {{ a.due }}{% endif %}
+      {% if a.outcome %}<br>成果：{{ a.outcome }}{% endif %}
+      {% if a.link %}<br>連結：<a href="{{ a.link }}" target="_blank" rel="noopener">{{ a.link }}</a>{% endif %}</div>
+    <form method="post" action="{{ url_for('assignment.review_one', aid=a.id) }}" class="d-flex gap-2 mt-2" data-confirm="確定嗎？">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <input class="form-control form-control-sm" name="comment" placeholder="原因 (可以不填)">
+      <button class="btn btn-sm btn-success" name="decision" value="approve">批准</button>
+      <button class="btn btn-sm btn-outline-danger" name="decision" value="reject">退回</button>
+    </form>
+  </div>
+</div>
+{% else %}
+<p class="text-muted">沒有等你批准的。</p>
+{% endfor %}
+{% endblock %}

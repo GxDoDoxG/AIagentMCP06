@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% block title %}{{ '修改' if item else '新增' }}事情{% endblock %}
+{% block content %}
+{% set start = form_start or '' %}
+{% set end = form_end or '' %}
+{% set rep = (item.repeat if item and item.repeat else {}) %}
+<div class="row justify-content-center">
+  <div class="col-lg-7">
+    <h3 class="mb-3">{{ '修改：' ~ item.title if item else '新增事情' }}</h3>
+    <form method="post" class="card card-body" data-confirm="{{ '確定要修改嗎？' if item else '確定要新增嗎？' }}">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      {% if item and item.repeat %}
+      <div class="alert alert-secondary py-2">
+        這是重複的事，要改：
+        <label class="ms-2"><input type="radio" name="scope" value="one" checked> 只有 {{ occurrence or date }} 這一次</label>
+        <label class="ms-2"><input type="radio" name="scope" value="after"> {{ occurrence or date }} 之後</label>
+        <label class="ms-2"><input type="radio" name="scope" value="all"> 整串</label>
+        <input type="hidden" name="occurrence" value="{{ occurrence or date }}">
+      </div>
+      {% endif %}
+      <div class="row g-2">
+        <div class="col-md-8">
+          <label class="form-label">名稱</label>
+          <input class="form-control" name="title" value="{{ item.title if item else '' }}" placeholder="沒空的可以不填">
+        </div>
+        <div class="col-md-4">
+          <label class="form-label">種類</label>
+          <select class="form-select" name="kind" {{ 'disabled' if item }}>
+            {% for k, v in kind_names.items() if k != 'report' %}
+            <option value="{{ k }}" {{ 'selected' if item and item.kind == k }}>{{ v }}</option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+      {% if not item and current_group %}
+      <div class="mt-3">
+        <label class="me-3"><input type="radio" name="scope" value="group" checked> 小組的事 ({{ current_group.name }})</label>
+        <label><input type="radio" name="scope" value="personal"> 個人的事 (別人只看到「沒空」)</label>
+      </div>
+      {% endif %}
+      {% if people and (not item or item.group_id) %}
+      <div class="mt-3">
+        <label class="form-label">參加的人</label><br>
+        {% for p in people %}
+        <label class="me-3"><input type="checkbox" class="form-check-input" name="people" value="{{ p.account }}"
+               {{ 'checked' if p.account in chosen }}> {{ p.label }}</label>
+        {% endfor %}
+        <div class="form-text">顏色由程式決定：有教授是紅色、組長排的是黃色、組員排的是綠色</div>
+      </div>
+      {% endif %}
+      <div class="row g-2 mt-2">
+        <div class="col-md-3"><label class="form-label">開始日期</label>
+          <input class="form-control" type="date" name="start_date" value="{{ start[:10] or date }}"></div>
+        <div class="col-md-3"><label class="form-label">開始時間</label>
+          <input class="form-control" type="time" name="start_time" value="{{ start[11:] }}" id="start_time"></div>
+        <div class="col-md-3"><label class="form-label">結束日期</label>
+          <input class="form-control" type="date" name="end_date" value="{{ end[:10] or date }}" id="end_date"></div>
+        <div class="col-md-3"><label class="form-label">結束時間</label>
+          <input class="form-control" type="time" name="end_time" value="{{ end[11:] }}" id="end_time"></div>
+      </div>
+      <div class="mt-2 period-buttons">
+        <span class="small text-muted me-2">快速填時段：</span>
+        {% for word, (s, e) in periods.items() if word != '上午' %}
+        <button type="button" class="btn btn-sm btn-outline-secondary period-btn" data-from="{{ s }}" data-to="{{ e }}">{{ word }} {{ s }}~{{ e }}</button>
+        {% endfor %}
+      </div>
+      <div class="row g-2 mt-2">
+        <div class="col-md-4"><label class="form-label">期限 (工作用)</label>
+          <input class="form-control" type="date" name="due" value="{{ item.due if item and item.due else '' }}"></div>
+        <div class="col-md-8"><label class="form-label">地點</label>
+          <input class="form-control" name="location" value="{{ item.location if item and item.location else '' }}"></div>
+      </div>
+      <label class="form-label mt-2">描述</label>
+      <textarea class="form-control" name="description" rows="2">{{ item.description if item and item.description else '' }}</textarea>
+      <div class="row g-2 mt-2 align-items-end">
+        <div class="col-md-3"><label class="form-label">重複</label>
+          <select class="form-select" name="repeat">
+            <option value="none">不重複</option>
+            <option value="daily" {{ 'selected' if rep.freq == 'daily' }}>每天</option>
+            <option value="weekly" {{ 'selected' if rep.freq == 'weekly' }}>每週</option>
+          </select></div>
+        <div class="col-md-5"><label class="form-label">每週哪幾天</label><br>
+          {% for d in '一二三四五六日' %}
+          <label class="me-1"><input type="checkbox" name="weekdays" value="{{ loop.index0 }}"
+                 {{ 'checked' if rep.weekdays and loop.index0 in rep.weekdays }}>{{ d }}</label>
+          {% endfor %}</div>
+        <div class="col-md-4"><label class="form-label">重複到哪天 (含)</label>
+          <input class="form-control" type="date" name="until" value="{{ rep.until or '' }}"></div>
+      </div>
+      <button class="btn btn-primary mt-3">{{ '修改' if item else '新增' }}</button>
+    </form>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+document.querySelectorAll(".period-btn").forEach(function (b) {
+  b.addEventListener("click", function () {
+    document.getElementById("start_time").value = b.dataset.from;
+    var to = b.dataset.to, endDate = document.getElementById("end_date");
+    var startDate = document.querySelector("[name=start_date]").value;
+    if (to === "24:00") {            // 24:00 = 隔天 00:00
+      var d = new Date(startDate + "T00:00:00"); d.setDate(d.getDate() + 1);
+      endDate.value = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+      document.getElementById("end_time").value = "00:00";
+    } else {
+      endDate.value = startDate;
+      document.getElementById("end_time").value = to;
+    }
+  });
+});
+</script>
+{% endblock %}

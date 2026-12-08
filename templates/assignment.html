@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block title %}{{ date }} 的事{% endblock %}
+{% block content %}
+<div class="d-flex align-items-center mb-3 gap-2">
+  <h3 class="mb-0">{{ date }} 的事</h3>
+  <a class="btn btn-sm btn-primary ms-auto" href="{{ url_for('assignment.new', date=date) }}">＋ 新增事情</a>
+  <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('assignment.main') }}">回日曆</a>
+</div>
+{% for r in rows %}
+{% set a = r.item %}{% set rec = r.record %}
+<div class="card mb-2 item-card lv-border-{{ a.level or ('busy' if a.busy else 'personal') }}">
+  <div class="card-body">
+    <div class="d-flex flex-wrap gap-2 align-items-baseline">
+      <span class="badge lv-{{ a.level or ('busy' if a.busy else 'personal') }}">{{ kind_names.get(a.kind, a.kind) }}</span>
+      <h5 class="mb-0">{{ a.title }}</h5>
+      <span class="text-muted">{{ r.time }}</span>
+      {% if a.repeat %}<span class="badge text-bg-light">重複</span>{% endif %}
+      {% if rec.status %}<span class="badge text-bg-secondary">{{ status_names.get(rec.status, rec.status) }}</span>{% endif %}
+    </div>
+    {% if not a.busy %}
+    <div class="small mt-2">
+      {% if r.group %}小組：{{ r.group.name }}　指導教授：{% for t in r.group.faculty %}{{ name(t) }}{% if not loop.last %}、{% endif %}{% endfor %}<br>{% else %}個人的事<br>{% endif %}
+      {% if a.location %}地點：{{ a.location }}<br>{% endif %}
+      參加：{% for p in r.people %}{{ name(p) }}{% if not loop.last %}、{% endif %}{% endfor %}<br>
+      {% if a.description %}描述：{{ a.description }}<br>{% endif %}
+      {% if rec.report_due and not rec.report_id %}要在 {{ rec.report_due }} 前回報成果<br>{% endif %}
+      {% if rec.outcome %}成果：{{ rec.outcome }}<br>{% endif %}
+      {% if rec.link %}連結：<a href="{{ rec.link }}" target="_blank" rel="noopener">{{ rec.link }}</a><br>{% endif %}
+    </div>
+    <div class="d-flex flex-wrap gap-2 mt-2">
+      {% if r.can_edit %}
+      <a class="btn btn-sm btn-outline-primary" href="{{ url_for('assignment.edit', aid=a.id, date=date) }}">修改</a>
+      <form method="post" action="{{ url_for('assignment.delete', aid=a.id) }}" class="d-flex gap-1"
+            data-confirm="確定要刪除「{{ a.title }}」嗎？">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <input type="hidden" name="occurrence" value="{{ date }}">
+        {% if a.repeat %}
+        <select name="scope" class="form-select form-select-sm w-auto">
+          <option value="one">只刪這一次</option><option value="after">這天之後</option><option value="all">整串</option>
+        </select>
+        {% endif %}
+        <button class="btn btn-sm btn-outline-danger">刪除</button>
+      </form>
+      {% endif %}
+      {% if r.can_status %}
+      <form method="post" action="{{ url_for('assignment.status', aid=a.id) }}" class="d-flex gap-1" data-confirm="確定要改狀態嗎？">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <select name="status" class="form-select form-select-sm w-auto">
+          {% for s in edit_statuses %}<option value="{{ s }}" {{ 'selected' if rec.status == s }}>{{ status_names[s] }}</option>{% endfor %}
+        </select>
+        <button class="btn btn-sm btn-outline-secondary">改狀態</button>
+      </form>
+      {% endif %}
+      {% if r.can_submit %}
+      <form method="post" action="{{ url_for('assignment.submit', aid=a.id) }}" class="d-flex flex-wrap gap-1"
+            data-confirm="確定要交出嗎？">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <input name="note" class="form-control form-control-sm w-auto" placeholder="成果 (可以不填)">
+        <input name="link" class="form-control form-control-sm w-auto" placeholder="連結 (可以不填)">
+        <button class="btn btn-sm btn-success">{{ '回報成果' if a.kind == 'meeting' else '交成果' }}</button>
+      </form>
+      {% endif %}
+    </div>
+    {% endif %}
+  </div>
+</div>
+{% else %}
+<p class="text-muted">這天沒有事。</p>
+{% endfor %}
+{% endblock %}

@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}登入{% endblock %}
+{% block content %}
+<div class="row justify-content-center">
+  <div class="col-md-4">
+    <h2 class="mb-4 text-center">專題小組協作助理</h2>
+    <form method="post" class="card card-body" data-no-confirm>
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <label class="form-label">帳號名</label>
+      <input class="form-control mb-3" name="account" required autofocus>
+      <label class="form-label">密碼</label>
+      <input class="form-control mb-3" name="password" type="password" required>
+      <button class="btn btn-primary w-100">登入</button>
+    </form>
+    <p class="text-center mt-3"><a href="{{ url_for('auth.register') }}">還沒有帳號？註冊</a></p>
+  </div>
+</div>
+{% endblock %}

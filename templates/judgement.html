@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}衝突和反映{% endblock %}
+{% block content %}
+<div class="d-flex mb-3"><h3 class="mb-0">衝突和反映</h3>
+  <a class="btn btn-sm btn-outline-primary ms-auto" href="{{ url_for('judgement.complaint') }}">我要反映</a></div>
+<p class="text-muted small">提出的人一律匿名；組長看不到反映自己的 (交給教授)；超過 7 天沒處理會自動轉給教授。</p>
+{% for r in rows %}
+{% set j = r.item %}
+<div class="card mb-2">
+  <div class="card-body">
+    <div class="d-flex flex-wrap gap-2 align-items-baseline">
+      <b>{{ j.id }}</b>
+      <span>被反映：{% for t in j.targets or [] %}{{ name(t) }}{% if not loop.last %}、{% endif %}{% endfor %}</span>
+      <span class="badge text-bg-info">{{ category_names.get(j.category, j.category or j.topic) }}</span>
+      <span class="badge text-bg-secondary">{{ status_names.get(j.status, j.status) }}</span>
+      <span class="badge {{ 'text-bg-danger' if r.to_faculty else 'text-bg-light' }}">{{ '教授處理' if r.to_faculty else '組長處理' }}</span>
+      {% if r.mine %}<span class="badge text-bg-primary">我提的</span>{% endif %}
+      <span class="ms-auto small text-muted">{{ j.created_at }}</span>
+    </div>
+    <div class="mt-2">{{ j.summary or j.topic }}</div>
+    {% if j.evidence %}<div class="small">證據：{{ j.evidence }}</div>{% endif %}
+    {% if j.escalate_reasons %}<div class="small text-danger">交給教授的原因：{{ j.escalate_reasons|join('；') }}</div>{% endif %}
+    {% if j.one_sided %}<div class="small text-warning">這是單方說法，處理前請先聽被反映的人說明</div>{% endif %}
+    {% if j.records %}
+    <div class="small text-muted mt-1">工作紀錄 (反映當時)：{% for uid, rec in j.records.items() %}<br>{{ record_line(uid, rec) }}{% endfor %}</div>
+    {% endif %}
+    {% if j.result %}<div class="small mt-1">處理結果：{{ j.result }}</div>{% endif %}
+    {% if r.can_handle and j.status != 'closed' %}
+    <form method="post" action="{{ url_for('judgement.handle', jid=j.id) }}" class="row g-2 mt-2" data-confirm="確定要更新這筆嗎？">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <div class="col-md-3"><select class="form-select form-select-sm" name="status">
+        {% for k, v in status_names.items() %}<option value="{{ k }}" {{ 'selected' if j.status == k }}>{{ v }}</option>{% endfor %}
+      </select></div>
+      <div class="col-md-6"><input class="form-control form-control-sm" name="result" value="{{ j.result or '' }}" placeholder="處理結果"></div>
+      <div class="col-md-3 d-flex gap-2 align-items-center">
+        {% if not r.to_faculty %}<label class="small"><input type="checkbox" name="escalate" value="1"> 轉給教授</label>{% endif %}
+        <button class="btn btn-sm btn-primary">更新</button>
+      </div>
+    </form>
+    {% endif %}
+  </div>
+</div>
+{% else %}<p class="text-muted">沒有看得到的衝突或反映。</p>{% endfor %}
+{% endblock %}

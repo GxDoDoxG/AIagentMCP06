@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+{% block title %}{{ group.name }}{% endblock %}
+{% block content %}
+<div class="row g-3">
+  <div class="col-lg-4">
+    <div class="card mb-3">
+      <div class="card-header d-flex">基本資訊 <a class="ms-auto small" href="{{ url_for('group.members') }}">組員管理</a></div>
+      <div class="card-body small">
+        <h5>{{ group.name }}</h5>
+        <p>{{ group.goal or '(沒有寫目標)' }}</p>
+        <p class="mb-1">組長：{{ name(group.leader) }}</p>
+        <p class="mb-1">指導教授：{% for t in group.faculty %}{{ name(t) }}{% if not loop.last %}、{% endif %}{% endfor %}</p>
+        <p class="mb-1">組員：</p>
+        <ul>
+          {% for p in people if p.role in ('leader', 'member') %}
+          <li>{{ p.label }}{% set i = info.get(p.id, {}) %}{% if i.skills %}：{{ i.skills|join('、') }}{% endif %}{% if i.available_hours_per_week %} (每週 {{ i.available_hours_per_week }} 小時){% endif %}</li>
+          {% endfor %}
+        </ul>
+      </div>
+    </div>
+    <div class="card mb-3">
+      <div class="card-header">小組貢獻度 (批准才算；遲交：工作 0.5、會議成果 0.8；教授不算)</div>
+      <ul class="list-group list-group-flush small">
+        {% for r in percent %}
+        <li class="list-group-item">
+          {% if r.user_id is none %}None 100%{% else %}
+          <div class="d-flex"><span>{{ name(r.user_id) }}</span><span class="ms-auto">{{ r.percent }}% ({{ '%g'|format(r.score) }} 分)</span></div>
+          <div class="progress" style="height: 6px"><div class="progress-bar" style="width: {{ r.percent }}%"></div></div>
+          {% set c = contribution[r.user_id] %}
+          <span class="text-muted">準時 {{ c.counted }}、遲交 {{ c.late }}、送審中 {{ c.pending }}</span>
+          {% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+    </div>
+  </div>
+
+  <div class="col-lg-8">
+    <div class="card mb-3">
+      <div class="card-header">公告</div>
+      <div class="card-body">
+        <form class="row g-2 mb-3" method="get">
+          <div class="col-auto"><select class="form-select form-select-sm" name="role">
+            <option value="">全部</option>
+            {% for k in ('leader', 'faculty', 'member') %}<option value="{{ k }}" {{ 'selected' if filters.role == k }}>{{ role_names[k] }}</option>{% endfor %}
+          </select></div>
+          <div class="col-auto"><input class="form-control form-control-sm" type="date" name="since" value="{{ filters.since }}"></div>
+          <div class="col-auto">~</div>
+          <div class="col-auto"><input class="form-control form-control-sm" type="date" name="until" value="{{ filters.until }}"></div>
+          <div class="col-auto"><button class="btn btn-sm btn-outline-secondary">篩選</button></div>
+        </form>
+        {% if can_post %}
+        <form method="post" action="{{ url_for('group.post_announcement') }}" class="d-flex gap-2 mb-3" data-confirm="確定要發這則公告嗎？">
+          <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+          <input class="form-control" name="text" placeholder="發公告…" required>
+          <button class="btn btn-primary text-nowrap">發布</button>
+        </form>
+        {% endif %}
+        {% for a in announcements %}
+        <div class="announcement role-{{ a.author_role }} mb-2">
+          <div class="small text-muted">{{ role_names.get(a.author_role, a.author_role) }} {{ name(a.author) }} · {{ a.created_at }}
+            {% if can_delete(me, a) %}
+            <form method="post" action="{{ url_for('group.delete_announcement', pid=a.id) }}" class="d-inline" data-confirm="確定要刪除這則公告嗎？">
+              <input type="hidden" name="csrf" value="{{ csrf_token() }}"><button class="btn btn-link btn-sm p-0 ms-2">刪除</button>
+            </form>
+            {% endif %}
+          </div>
+          <div>{{ a.text }}</div>
+        </div>
+        {% else %}<p class="text-muted">沒有公告</p>{% endfor %}
+      </div>
+    </div>
+
+    <div class="card mb-3">
+      <div class="card-header">近期會議紀錄</div>
+      <ul class="list-group list-group-flush small">
+        {% for m in meetings %}
+        <li class="list-group-item">
+          <b>{{ m.meeting.start }}</b> {{ m.meeting.title }} — <span class="badge text-bg-secondary">{{ m.status }}</span><br>
+          參加：{% for p in m.people %}{{ name(p) }}{% if not loop.last %}、{% endif %}{% endfor %}
+          {% if m.report and m.report.outcome %}<br>成果：{{ m.report.outcome }}{% endif %}
+        </li>
+        {% else %}<li class="list-group-item text-muted">還沒有會議</li>{% endfor %}
+      </ul>
+    </div>
+
+    <div class="card">
+      <div class="card-header">工作狀態 (還沒批准前大家都看得到有沒有交)</div>
+      <ul class="list-group list-group-flush small">
+        {% for t in tasks %}
+        <li class="list-group-item d-flex flex-wrap gap-2">
+          <span class="dot lv-{{ t.level or 'personal' }}"></span>
+          <span>{{ t.title }}</span>
+          <span class="text-muted">{% for p in people_of(t.id) %}{{ name(p) }}{% if not loop.last %}、{% endif %}{% endfor %}</span>
+          <span class="text-muted">期限 {{ t.due or '無' }}</span>
+          <span class="ms-auto badge text-bg-secondary">{{ status_text.get(t.status or 'todo', t.status) }}</span>
+        </li>
+        {% else %}<li class="list-group-item text-muted">還沒有工作</li>{% endfor %}
+      </ul>
+    </div>
+  </div>
+</div>
+{% endblock %}

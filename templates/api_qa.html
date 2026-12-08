@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}問 API{% endblock %}
+{% block content %}
+<h3 class="mb-1">問 API：這是怎麼做到的？</h3>
+<p class="text-muted small">例如：怎麼加人到小組？網頁的日曆資料從哪裡來？換組長的流程是什麼？
+  {% if is_admin and not is_open %}<span class="badge text-bg-warning">目前只開放管理員</span>{% endif %}</p>
+<form id="qa-form" class="d-flex gap-2 mb-2" data-no-confirm>
+  <input id="qa-input" class="form-control" placeholder="輸入問題" autocomplete="off">
+  <button class="btn btn-primary text-nowrap" id="qa-ask">AI 回答</button>
+  <button type="button" class="btn btn-outline-secondary text-nowrap" id="qa-search" title="不用 AI，馬上就有結果">關鍵字找</button>
+</form>
+<div class="card mb-2">
+  <div class="card-header py-1 small">回答 (每個 API 的中文說明全部印出來，最後是 AI 總結它們之間的關係)</div>
+  <pre id="qa-result" class="qa-result mb-0"></pre>
+</div>
+<div class="console card">
+  <div class="card-header py-1 small">console</div>
+  <pre id="qa-console" class="console-body mb-0"></pre>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+window.QA_URLS = {ask: "{{ url_for('apiqa.ask') }}", poll: "{{ url_for('apiqa.poll') }}", search: "{{ url_for('apiqa.search') }}"};
+</script>
+<script src="{{ url_for('static', filename='js/api_qa.js') }}"></script>
+{% endblock %}

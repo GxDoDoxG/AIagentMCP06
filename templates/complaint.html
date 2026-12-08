@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}反映問題{% endblock %}
+{% block content %}
+<div class="row g-3">
+  <div class="col-lg-7">
+    <h3 class="mb-3">反映問題 (匿名)</h3>
+    <form method="post" class="card card-body" data-confirm="確定要送出反映嗎？(誰都看不到是你提的)">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <label class="form-label">反映誰</label>
+      <div class="mb-2">
+        {% for p in targets %}
+        <label class="me-3"><input type="checkbox" class="form-check-input" name="targets" value="{{ p.account }}"> {{ p.label }}{% if p.id == leader %} [組長，會交給教授]{% endif %}</label>
+        {% else %}<span class="text-muted">這組沒有其他組員</span>{% endfor %}
+      </div>
+      <label class="form-label">類別</label>
+      <select class="form-select mb-2" name="category">
+        {% for k, v in category_names.items() %}<option value="{{ k }}">{{ v }}</option>{% endfor %}
+      </select>
+      <label class="form-label">發生什麼事</label>
+      <textarea class="form-control mb-2" name="summary" rows="3" required></textarea>
+      <label class="form-label">證據 (可以不填)</label>
+      <input class="form-control mb-2" name="evidence">
+      <label class="mb-3"><input type="checkbox" name="severe" value="1"> 情況嚴重 (人身攻擊、完全不參與、學術倫理)，直接交給教授</label>
+      <button class="btn btn-danger">送出</button>
+      <div class="form-text">同一個人被反映 3 次、反映組長、或情況嚴重，都會交給教授；其他交給組長。</div>
+    </form>
+  </div>
+  <div class="col-lg-5">
+    <h5 class="mb-3">我提過的</h5>
+    <ul class="list-group small">
+      {% for j in mine %}
+      <li class="list-group-item">{{ j.created_at }}：{% for t in j.targets or [] %}{{ name(t) }}{% if not loop.last %}、{% endif %}{% endfor %}
+        — {{ status_names.get(j.status, j.status) }}{% if j.result %}<br>結果：{{ j.result }}{% endif %}</li>
+      {% else %}<li class="list-group-item text-muted">沒有</li>{% endfor %}
+    </ul>
+  </div>
+</div>
+{% endblock %}

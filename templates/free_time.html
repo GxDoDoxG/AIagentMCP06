@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}找空閒時間{% endblock %}
+{% block content %}
+<h3 class="mb-3">找大家都有空的時間</h3>
+<form method="get" class="card card-body mb-3">
+  <input type="hidden" name="search" value="1">
+  <div class="row g-2 align-items-end">
+    <div class="col-md-2"><label class="form-label">開始日期</label><input class="form-control" type="date" name="start" value="{{ form.start }}"></div>
+    <div class="col-md-2"><label class="form-label">結束日期</label><input class="form-control" type="date" name="end" value="{{ form.end }}"></div>
+    <div class="col-md-2"><label class="form-label">時段</label>
+      <select class="form-select" name="period" id="period">
+        <option value="all" {{ 'selected' if form.period == 'all' }}>整天 (08:00~22:00)</option>
+        {% for w, (s, e) in periods.items() if w != '上午' %}<option value="{{ w }}" {{ 'selected' if form.period == w }}>{{ w }} {{ s }}~{{ e }}</option>{% endfor %}
+        <option value="custom" {{ 'selected' if form.period == 'custom' }}>自訂</option>
+      </select></div>
+    <div class="col-md-2"><label class="form-label">從</label><input class="form-control" type="time" name="from" value="{{ form['from'] }}"></div>
+    <div class="col-md-2"><label class="form-label">到</label><input class="form-control" name="to" value="{{ form.to }}" placeholder="HH:MM (可以 24:00)"></div>
+    <div class="col-md-2"><label class="form-label">至少幾分鐘</label><input class="form-control" type="number" name="min" value="{{ form.min }}" min="15" step="15"></div>
+  </div>
+  <div class="mt-2">
+    <span class="text-muted small me-2">要算誰：</span>
+    {% for p in people %}
+    <label class="me-3"><input type="checkbox" class="form-check-input" name="people" value="{{ p.account }}" {{ 'checked' if p.account in form.people }}> {{ p.label }}{% if p.role == 'faculty' %} [教授]{% endif %}</label>
+    {% endfor %}
+  </div>
+  <button class="btn btn-primary mt-2 w-auto">找</button>
+</form>
+{% if slots is not none %}
+<ul class="list-group">
+  {% for s in slots[:30] %}
+  <li class="list-group-item d-flex"><span>{{ s.start[:10] }} {{ clock(s.start, s.end) }}</span><span class="ms-auto text-muted">{{ s.minutes }} 分鐘</span></li>
+  {% else %}<li class="list-group-item text-muted">找不到大家都有空的時間</li>{% endfor %}
+</ul>
+{% endif %}
+{% endblock %}
+{% block scripts %}
+<script>
+document.getElementById("period").addEventListener("change", function () {
+  var custom = this.value === "custom";
+  document.querySelector("[name=from]").readOnly = !custom;
+  document.querySelector("[name=to]").readOnly = !custom;
+});
+</script>
+{% endblock %}
