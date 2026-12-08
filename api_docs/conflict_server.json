@@ -1,0 +1,175 @@
+{
+  "module": "conflict_server.py",
+  "llm": {
+    "description": "Conflict agent server: analyse a dispute and suggest actions (not saved)."
+  },
+  "zh": {
+    "description": "衝突 Agent 的 MCP server：分析組員之間的爭執，給根本原因和建議 (不存資料)。\n正式反映要存紀錄、通知人的，改用 judgement_server 的 submit_complaint。",
+    "details": [
+      "工具：mediate_conflict，LLM 填好分析內容，server 整理成表格"
+    ]
+  },
+  "functions": [
+    {
+      "name": "as_list",
+      "category": "util",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "description": "Value to convert"
+          }
+        },
+        "required": [
+          "value"
+        ]
+      },
+      "llm": {
+        "description": "Turn None or a single value into a list.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "None 變成 []，單一個值包成 list。",
+        "params": {
+          "value": "要轉換或檢查的值"
+        },
+        "returns": "list",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "format_display",
+      "category": "format",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "object",
+            "description": "Result data"
+          }
+        },
+        "required": [
+          "data"
+        ]
+      },
+      "llm": {
+        "description": "Format the analysis as text.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "把分析排成給人看的文字：雙方、重點、原因、建議、要不要找老師。",
+        "params": {
+          "data": "信封裡的 data"
+        },
+        "returns": "多行文字",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "mediate_conflict",
+      "category": "tool",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Check and format the LLM's conflict analysis.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "整理 LLM 填的衝突分析 (parties、issue_summary、root_causes、suggestions、escalate_to_teacher)。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "handle_request",
+      "category": "server",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "request": {
+            "type": "object",
+            "description": "JSON-RPC request"
+          }
+        },
+        "required": [
+          "request"
+        ]
+      },
+      "llm": {
+        "description": "Handle one JSON-RPC request (initialize, tools/list, tools/call).",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "處理一個 JSON-RPC 請求：initialize、tools/list、tools/call。\n通知 (沒有 id) 不回覆；不認得的方法回傳 -32601。",
+        "params": {
+          "request": "一個 JSON-RPC 請求"
+        },
+        "returns": "JSON-RPC 回覆；通知回傳 None",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "main",
+      "category": "server",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Read requests from stdin line by line and print replies.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "server 的主迴圈：stdin 一行一個 JSON-RPC 請求，回覆印到 stdout。\n解析失敗或程式錯誤會回 JSON-RPC 錯誤，不會讓 client 一直等。",
+        "params": {},
+        "returns": "沒有回傳值 (一直跑到 stdin 關掉)",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

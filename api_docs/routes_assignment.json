@@ -1,0 +1,382 @@
+{
+  "module": "routes_assignment.py",
+  "llm": {
+    "description": "Routes: calendar, events JSON, free time, day page, add/edit/delete, submit, approval.",
+    "internal": {
+      "_day": "Normalize a date from FullCalendar.",
+      "_owners": "Whose calendars to show.",
+      "_due_items": "Due-only tasks shown all day.",
+      "_event_json": "Event as FullCalendar JSON.",
+      "_form_fields": "Form to assignment fields."
+    }
+  },
+  "zh": {
+    "description": "日曆 (我的 / 小組 / 查別人)、日曆資料 JSON、空閒時間、那天的事、新增修改刪除 (重複的可以只改一段)、交成果、批准的路由。",
+    "details": [
+      "/api/events 給 FullCalendar；前端一次抓前後各兩個月 (calendar.js)"
+    ],
+    "internal": {
+      "_day": "FullCalendar 給的日期整理成 YYYY-MM-DD",
+      "_owners": "日曆要看誰",
+      "_due_items": "只有期限的工作 (整天顯示)",
+      "_event_json": "一次事情轉成 FullCalendar 的格式",
+      "_form_fields": "表單轉成事情的欄位"
+    }
+  },
+  "functions": [
+    {
+      "name": "main",
+      "category": "route",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Calendar page; choose a group first if needed.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "主頁日曆；還沒選小組又有好幾組時先選；管理員可以用組名查。",
+        "params": {},
+        "returns": "網頁",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "api_events",
+      "category": "route",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Calendar events JSON for the chosen people.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "日曆資料 (JSON)：view=me / group / person，別人的私事變成「沒空」。",
+        "params": {},
+        "returns": "FullCalendar 的事件清單",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "api_free",
+      "category": "route",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Common free slots JSON for the chosen people.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "勾選的人都有空的時段 (JSON)，過去的不列。",
+        "params": {},
+        "returns": "空閒時段",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "day",
+      "category": "route",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "date": {
+            "type": "string",
+            "description": "Day YYYY-MM-DD"
+          }
+        },
+        "required": [
+          "date"
+        ]
+      },
+      "llm": {
+        "description": "Items of one day with action buttons.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "那天的事：紅、黃、綠、個人、沒空的順序，按鈕依權限。",
+        "params": {
+          "date": "哪一天 YYYY-MM-DD (網址裡的)"
+        },
+        "returns": "網頁",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "new",
+      "category": "route",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Add an item (event, meeting, busy, task).",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "新增事情；會議會加 3 天回報期限。",
+        "params": {},
+        "returns": "網頁或導向",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "edit",
+      "category": "route",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "aid": {
+            "type": "string",
+            "description": "Assignment ID"
+          }
+        },
+        "required": [
+          "aid"
+        ]
+      },
+      "llm": {
+        "description": "Edit an item (all, one occurrence, or after).",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "修改：整串 / 只這一次 / 這天之後。",
+        "params": {
+          "aid": "事情 ID (網址裡的)"
+        },
+        "returns": "網頁或導向",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "delete",
+      "category": "route",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "aid": {
+            "type": "string",
+            "description": "Assignment ID"
+          }
+        },
+        "required": [
+          "aid"
+        ]
+      },
+      "llm": {
+        "description": "Delete an item (all, one occurrence, or after).",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "刪除：整串 / 只這一次 / 這天之後。",
+        "params": {
+          "aid": "事情 ID (網址裡的)"
+        },
+        "returns": "導向",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "status",
+      "category": "route",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "aid": {
+            "type": "string",
+            "description": "Assignment ID"
+          }
+        },
+        "required": [
+          "aid"
+        ]
+      },
+      "llm": {
+        "description": "Change status (todo, in progress, blocked).",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "改狀態；做完要用交成果。",
+        "params": {
+          "aid": "事情 ID (網址裡的)"
+        },
+        "returns": "導向",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "submit",
+      "category": "route",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "aid": {
+            "type": "string",
+            "description": "Assignment ID"
+          }
+        },
+        "required": [
+          "aid"
+        ]
+      },
+      "llm": {
+        "description": "Submit a task or meeting result.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "交成果：工作 (reports.submit_task) 或會議 (reports.submit_report)。",
+        "params": {
+          "aid": "事情 ID (網址裡的)"
+        },
+        "returns": "導向",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "review",
+      "category": "route",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Items waiting for my approval.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "等我批准的 (account.pending_approvals)。",
+        "params": {},
+        "returns": "網頁",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "review_one",
+      "category": "route",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "aid": {
+            "type": "string",
+            "description": "Assignment ID"
+          }
+        },
+        "required": [
+          "aid"
+        ]
+      },
+      "llm": {
+        "description": "Approve or reject one item.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "批准或退回 (reports.review)。",
+        "params": {
+          "aid": "事情 ID (網址裡的)"
+        },
+        "returns": "導向",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "free_time",
+      "category": "route",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Find common free time with period choices.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "找勾選的人都有空的時間 (可以選早上、下午…)。",
+        "params": {},
+        "returns": "網頁",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

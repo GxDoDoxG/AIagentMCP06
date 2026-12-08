@@ -1,0 +1,42 @@
+/* style.css  版面 (顏色都用 theme-light.css / theme-dark.css 的變數，這裡不寫死顏色) */
+.app-nav { background: var(--app-nav-bg); }
+
+/* 紅黃綠：日曆的事、徽章、圓點、卡片左邊框 */
+.lv-red { background-color: var(--lv-red) !important; border-color: var(--lv-red) !important; color: #fff; }
+.lv-yellow { background-color: var(--lv-yellow) !important; border-color: var(--lv-yellow) !important; color: #212529; }
+.lv-green { background-color: var(--lv-green) !important; border-color: var(--lv-green) !important; color: #fff; }
+.lv-personal { background-color: var(--lv-personal) !important; border-color: var(--lv-personal) !important; color: #fff; }
+.lv-busy { background-color: var(--lv-busy) !important; border-color: var(--lv-busy) !important; color: #fff; }
+.lv-border-red { border-left: 6px solid var(--lv-red); }
+.lv-border-yellow { border-left: 6px solid var(--lv-yellow); }
+.lv-border-green { border-left: 6px solid var(--lv-green); }
+.lv-border-personal { border-left: 6px solid var(--lv-personal); }
+.lv-border-busy { border-left: 6px solid var(--lv-busy); }
+.dot { display: inline-block; width: .7em; height: .7em; border-radius: 50%; margin-right: .3em; }
+
+/* 公告：依發的人的身分分顏色 */
+.announcement { border-left: 4px solid var(--lv-personal); padding: .25rem .75rem; }
+.announcement.role-leader { border-color: var(--role-leader); }
+.announcement.role-faculty { border-color: var(--role-faculty); }
+.announcement.role-member { border-color: var(--role-member); }
+.announcement.role-admin { border-color: var(--role-admin); }
+
+/* 日曆 */
+#calendar { min-height: 70vh; }
+.fc .fc-event { cursor: pointer; }
+.person-chip .swatch { display: inline-block; width: .9em; height: .9em; border-radius: 3px; margin: 0 .3em; vertical-align: -1px; }
+
+/* 提醒 */
+.unread { background: var(--unread-bg); }
+
+/* 聊天 */
+.chat-log { height: 50vh; overflow-y: auto; }
+.chat-msg { padding: .5rem .75rem; border-radius: .5rem; margin-bottom: .5rem; white-space: pre-wrap; }
+.chat-msg.user { background: var(--chat-user-bg); margin-left: 20%; }
+.chat-msg.bot { background: var(--chat-bot-bg); margin-right: 10%; }
+.console-body { background: var(--console-bg); color: var(--console-fg); height: 20vh; overflow-y: auto;
+                padding: .5rem; font-size: .8rem; white-space: pre-wrap; }
+#question-text { white-space: pre-wrap; }
+
+/* 問 API */
+.qa-result { min-height: 30vh; max-height: 60vh; overflow-y: auto; padding: .75rem; white-space: pre-wrap; font-size: .9rem; }

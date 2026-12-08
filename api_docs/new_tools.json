@@ -1,0 +1,328 @@
+{
+  "module": "new_tools.py",
+  "llm": {
+    "description": "Register the new servers, write tools, pre-check fields and routing rules without editing teammates' files.",
+    "internal": {
+      "_label": "Name to display label; the speaker is 'you'.",
+      "_value": "Empty or nothing-like becomes empty text."
+    }
+  },
+  "zh": {
+    "description": "新工具的登記：不改組員的檔案，啟動時把新的 server、寫入工具、precheck 欄位、路由規則加進去。\n組員原本已經有的不覆蓋。",
+    "details": [
+      "加到：client_config.SERVERS、common.AGENTS、write_guard.WRITE_TOOLS、precheck.FIELD_SPECS",
+      "預設時段 (schedule.PERIODS)：早上 07:00-12:00、中午 12:00-13:30、下午 13:30-18:00、晚上 19:30-24:00；add_event、add_busy、find_free_time 會用"
+    ],
+    "internal": {
+      "_label": "名字換成「帳號名 (姓名)」；說話的人是「你」",
+      "_value": "nothing、None 變成空字串"
+    }
+  },
+  "functions": [
+    {
+      "name": "register",
+      "category": "setup",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Add new servers, agents, write tools and fields to the shared tables.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "把新的 server、Agent 名稱、寫入工具、檢查欄位加進組員的登記表；可以呼叫很多次。",
+        "params": {},
+        "returns": "沒有回傳值",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "fill_periods",
+      "category": "time",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string",
+            "description": "Tool name"
+          },
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          },
+          "text": {
+            "type": "string",
+            "description": "User's words"
+          }
+        },
+        "required": [
+          "tool",
+          "args",
+          "text"
+        ]
+      },
+      "llm": {
+        "description": "Replace start and end with the default range when the user only said morning, noon and so on.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "原話只說早上、中午、下午、晚上 (沒有幾點幾分) 時，開始、結束換成預設時段，日期用 LLM 填的那天；find_free_time 則是每天只看這個時段 (from_time、to_time)。\n回傳 (參數, 補充文字)；補充文字接在原話後面給 precheck，它才看得懂。",
+        "params": {
+          "tool": "工具名稱",
+          "args": "LLM 傳進工具的參數 (dict)",
+          "text": "使用者的原話 (加上回答)"
+        },
+        "returns": "(參數, 補充文字或空字串)",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "with_clock",
+      "category": "time",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "answer": {
+            "type": "string",
+            "description": "User's answer"
+          }
+        },
+        "required": [
+          "answer"
+        ]
+      },
+      "llm": {
+        "description": "Add the period's start time to an answer like noon so the pre-check understands it.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "precheck 問時間時，回答只有「中午」這種，就補上時段的開始時間 (例如「中午 12:00」)。",
+        "params": {
+          "answer": "使用者回答的文字"
+        },
+        "returns": "補好的回答",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "plain",
+      "category": "confirm",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Text to clean"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "llm": {
+        "description": "Replace engineer words (file names, model) with user words.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "把工程師用語換成使用者看得懂的話：project_state.json → 小組資料、database → 資料、模型填 → 我理解成。",
+        "params": {
+          "text": "要換的文字"
+        },
+        "returns": "換好的文字",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "agreed",
+      "category": "confirm",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "answer": {
+            "type": "string",
+            "description": "User's answer"
+          }
+        },
+        "required": [
+          "answer"
+        ]
+      },
+      "llm": {
+        "description": "Whether the answer means yes (y, agree, ok...).",
+        "returns": "boolean"
+      },
+      "zh": {
+        "description": "使用者是不是同意：y、yes、ok、同意、確認、確定、是、好、可以、對。",
+        "params": {
+          "answer": "使用者回答的文字"
+        },
+        "returns": "True / False",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "confirm_text",
+      "category": "confirm",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string",
+            "description": "Tool name"
+          },
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          },
+          "user_id": {
+            "type": "string",
+            "description": "Speaker user ID (shown as you)"
+          },
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          },
+          "warnings": {
+            "type": "array",
+            "description": "Warnings from the write guard"
+          }
+        },
+        "required": [
+          "tool",
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "User-facing confirmation text before a write: what will be done, with names.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "寫入前給使用者看的確認文字：要做什麼、內容 (名字用「帳號名 (姓名)」，說話的人是「你」)，最後問同不同意。\n取代 write_guard 的「確定要寫入 database 嗎」。",
+        "params": {
+          "tool": "工具名稱",
+          "args": "LLM 傳進工具的參數 (dict)",
+          "user_id": "說話的人 (顯示成「你」)",
+          "group_id": "小組 ID",
+          "warnings": "寫入保護的提醒 (會一起列出來)"
+        },
+        "returns": "確認文字",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "second_confirm",
+      "category": "confirm",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string",
+            "description": "Tool name"
+          },
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          },
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          },
+          "ask": {
+            "type": "object",
+            "description": "Function to ask the user"
+          }
+        },
+        "required": [
+          "tool",
+          "args",
+          "group_id",
+          "ask"
+        ]
+      },
+      "llm": {
+        "description": "Ask once more for tools like change_leader; None if cancelled.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "要二次確認的工具：換組長時列出組員清單讓使用者再選一次，選的那個才送出；取消回傳 None。",
+        "params": {
+          "tool": "工具名稱",
+          "args": "LLM 傳進工具的參數 (dict)",
+          "group_id": "小組 ID",
+          "ask": "問使用者的函式 (預設 input)"
+        },
+        "returns": "參數或 None",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "routing_text",
+      "category": "prompt",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Routing rules for the new tools, added to the system prompt.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "接在系統提示後面的路由規則 (什麼話用哪個新工具)。",
+        "params": {},
+        "returns": "提示文字",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

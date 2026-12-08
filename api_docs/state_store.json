@@ -1,0 +1,370 @@
+{
+  "module": "state_store.py",
+  "llm": {
+    "description": "Adapter so assign_server and progress_server read and write database.py in the old project_state.json format.",
+    "internal": {
+      "StateError": "Error for state problems (no group, unknown group, name not found); a ValueError.",
+      "_member_of": "User ID of a group member with this name; None if none; error if two.",
+      "_add_to_group": "Add a registered student by name to the group; error if no account."
+    }
+  },
+  "zh": {
+    "description": "舊格式 (project_state.json 的 members / tasks) 和 database.py 之間的轉接。\nassign_server、progress_server 原本直接讀寫 project_state.json，現在它們的 load_state / save_state 改成呼叫這裡，其他程式 (找任務、算負載、顯示) 都不用改。資料全部透過 database 的 API 讀寫，不再用 project_state.json。",
+    "details": [
+      "讀寫這組的組員和 kind 是 task 的事情；common.load_project_context (client_prompts、assign_client 用) 和 precheck.load_known_names 也改成透過這裡拿資料",
+      "還沒有任何小組時回錯誤，請先用 python setup_group.py 建一組 (或 --demo)",
+      "哪一組：chat_service 在參數裡加 _group_id、_actor；沒有就用 GROUP_ID 環境變數；再沒有、只有一組就用那組",
+      "規則：組員要有帳號 (沒有就請他先註冊)；負責人要是這組的組員 (不是就錯誤、不存)；任務編號 t1、t2 存在 task_code",
+      "server 端也提供：actor (這次是誰)、denied (能不能用這個工具)、member_id (名字換成這組的 ID)",
+      "任務改成 done 時交給 reports.submit_task：組長直接批准，其他人變成送審並通知"
+    ],
+    "internal": {
+      "StateError": "讀寫失敗 (還沒有小組、不知道哪一組、名字找不到)；是 ValueError，server 原本的 except 會接住",
+      "_member_of": "這組裡叫這個名字的人；沒有回傳 None，同名的丟錯誤",
+      "_add_to_group": "用名字把有帳號的學生加進小組；沒帳號就請他先註冊"
+    }
+  },
+  "functions": [
+    {
+      "name": "begin",
+      "category": "context",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments"
+          },
+          "params": {
+            "type": "object",
+            "description": "JSON-RPC params (for the progressToken)"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Take _group_id and _actor out of tool arguments and remember the progress token.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "server 每次收到工具呼叫時先呼叫，記住這次是哪一組、誰。\nchat_service 會在參數裡加 _group_id、_actor，這兩個不是 LLM 填的；拿出來之後從參數刪掉，server 原本的程式就看不到它們。\n有給 params 時也呼叫 notify.begin，記住 progressToken，之後 notify.progress 才送得出去。",
+        "params": {
+          "args": "工具的參數 (會被改：拿掉 _group_id、_actor)",
+          "params": "這次請求的 params；有給就記住進度通知用的 progressToken (notify.py)"
+        },
+        "returns": "沒有回傳值",
+        "errors": [],
+        "steps": [
+          "`args.pop(\"_group_id\", None)`、`args.pop(\"_actor\", None)` 存進 _context",
+          "`notify.begin(params)`"
+        ],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "default_group",
+      "category": "context",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "The default group: GROUP_ID, or the only group.",
+        "returns": "string | null"
+      },
+      "zh": {
+        "description": "預設那組：環境變數 GROUP_ID；沒設的話，只有一組時就是那組。\n只有預設那組會同步寫回 project_state.json。",
+        "params": {},
+        "returns": "小組 ID，或 None (有好幾組又沒設 GROUP_ID)",
+        "errors": [],
+        "steps": [],
+        "notes": [
+          "MCP 啟動 server 時不會把所有環境變數傳過去，GROUP_ID 要在 server 也讀得到才有用；一般用 chat_service 傳 _group_id 就好"
+        ],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "current_group",
+      "category": "context",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "The group of this request: _group_id from begin, else the default group.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "這次請求要用哪一組。\nbegin 拿到的 _group_id 優先，沒有就用 default_group。",
+        "params": {},
+        "returns": "小組 ID",
+        "errors": [
+          {
+            "status": "StateError",
+            "when": "還沒有小組、不知道是哪一組，或找不到這組"
+          }
+        ],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "state_of_group",
+      "category": "convert",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          }
+        },
+        "required": [
+          "group_id"
+        ]
+      },
+      "llm": {
+        "description": "Convert one group's data into the project_state.json format.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "把一組的資料轉成 project_state.json 的格式。\n組員來自小組名單和 member_info；任務是這組 kind 是 task 的事情，負責人從 ID 換回名字，id 用 task_code (t1、t2…)。chat_service 也用它做給 LLM 看的團隊資料。",
+        "params": {
+          "group_id": "小組 ID，例如 \"g001\""
+        },
+        "returns": "{\"members\": [{name, skills, available_hours_per_week, user_id}], \"tasks\": [{id, title, owner, due, status, priority, meeting_id, evidence, updated_at, assignment_id}]}",
+        "errors": [
+          {
+            "status": "StateError",
+            "when": "找不到小組"
+          }
+        ],
+        "steps": [
+          "組員：每個 user_id 用 get_user 拿名字，member_info 拿技能和時數",
+          "負責人：每個組員的事情 (assignments_of_user) 反過來記「這件事是誰的」",
+          "任務：assignments_of_group 裡 kind 是 task 的，轉成舊欄位，多一個 assignment_id 記住是 database 的哪一件"
+        ],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "load_state",
+      "category": "convert",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "state_file": {
+            "type": "string",
+            "description": "Not used any more"
+          }
+        },
+        "required": []
+      },
+      "llm": {
+        "description": "Called by the servers' load_state: this request's group in the old format.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "server 的 load_state 呼叫這個。\n`current_group()` 決定哪一組，`state_of_group` 轉成舊格式，跟原本讀 project_state.json 拿到的一樣。",
+        "params": {
+          "state_file": "不再使用 (以前是 project_state.json 的路徑)，留著只是讓舊的呼叫方式也能用"
+        },
+        "returns": "{\"members\": [...], \"tasks\": [...]}",
+        "errors": [
+          {
+            "status": "StateError",
+            "when": "還沒有小組，或不知道是哪一組 (server 會變成錯誤信封)"
+          }
+        ],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "save_state",
+      "category": "convert",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "object",
+            "description": "State in the old format"
+          },
+          "state_file": {
+            "type": "string",
+            "description": "Not used any more"
+          }
+        },
+        "required": [
+          "state"
+        ]
+      },
+      "llm": {
+        "description": "Called by the servers' save_state: check names, then write through the database API.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "server 的 save_state 呼叫這個。\n先檢查所有名字，有錯就整個不存；再透過 database 的 API 把組員和任務寫進去 (有變的才寫)。",
+        "params": {
+          "state": "server 改好的資料 (舊格式)",
+          "state_file": "不再使用 (以前是 project_state.json 的路徑)，留著只是讓舊的呼叫方式也能用"
+        },
+        "returns": "沒有回傳值",
+        "errors": [
+          {
+            "status": "StateError",
+            "when": "負責人不在這組、要加的組員沒有帳號、同名"
+          }
+        ],
+        "steps": [
+          "先檢查：負責人都要是這組的組員 (這次 upsert_member 要加的人也算)；要加的人要有學生帳號",
+          "組員：不在組裡的加進來 (database.add_member)，技能和時數有變就 set_member_info",
+          "任務：用 assignment_id 或任務編號找到原本那件；有變的欄位才 update_assignment，負責人變了就 set_people",
+          "新的任務：create_assignment (kind=task、task_code=t7)，建立的人是 _actor (不是組員就用組長)，顏色用 account.level_for；存好的 assignment_id 寫回原本的 dict，server 之後顯示的就是存好的"
+        ],
+        "notes": [
+          "錯誤會變成 MCP 的錯誤訊息 (例如「小王 不在這組」)，team_client / chat_service 會顯示出來"
+        ],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "actor",
+      "category": "context",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "User ID of this request, or None for clients without login.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "這次是誰 (chat_service 傳的 _actor)；沒登入的 client 是 None。",
+        "params": {},
+        "returns": "user_id 或 None",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "denied",
+      "category": "permission",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "agent": {
+            "type": "string",
+            "description": "Agent name"
+          },
+          "tool": {
+            "type": "string",
+            "description": "Tool name"
+          },
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "agent",
+          "tool",
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Error envelope if the user may not use the tool, else None.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "看 account.TOOL_RULES 這個人能不能用這個工具；不行回傳錯誤信封，可以回傳 None。\n不知道是誰或還沒有小組時不擋。",
+        "params": {
+          "agent": "Agent 名稱，例如 calendar",
+          "tool": "工具名稱",
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "錯誤信封或 None",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "member_id",
+      "category": "context",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          },
+          "name": {
+            "type": "string",
+            "description": "Name as written"
+          }
+        },
+        "required": [
+          "group_id",
+          "name"
+        ]
+      },
+      "llm": {
+        "description": "ID of the person with this name in the group (member or teacher).",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "這組 (組員或教授) 叫這個名字的人的 ID；沒有或同名的丟 StateError。",
+        "params": {
+          "group_id": "小組 ID",
+          "name": "使用者寫的名字"
+        },
+        "returns": "user_id",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

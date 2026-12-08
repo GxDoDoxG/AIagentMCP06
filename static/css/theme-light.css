@@ -1,0 +1,18 @@
+/* theme-light.css  亮色主題的顏色 (要換顏色改這裡就好；深色在 theme-dark.css) */
+:root, [data-bs-theme="light"] {
+  --app-nav-bg: #f8f9fa;
+  --lv-red: #dc3545;          /* 紅：有教授的事 */
+  --lv-yellow: #e0a800;       /* 黃：組長排的 */
+  --lv-green: #198754;        /* 綠：組員排的 */
+  --lv-personal: #6c757d;     /* 個人的事 */
+  --lv-busy: #adb5bd;         /* 別人的「沒空」 */
+  --role-leader: #e0a800;     /* 公告：組長 */
+  --role-faculty: #dc3545;    /* 公告：教授 */
+  --role-member: #198754;     /* 公告：組員 */
+  --role-admin: #6f42c1;      /* 公告：管理員 */
+  --unread-bg: #fff8e1;
+  --console-bg: #212529;
+  --console-fg: #e9ecef;
+  --chat-user-bg: #e7f1ff;
+  --chat-bot-bg: #f1f3f5;
+}

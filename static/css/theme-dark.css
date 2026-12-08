@@ -1,0 +1,18 @@
+/* theme-dark.css  深色主題的顏色 (Bootstrap 的 data-bs-theme="dark" 負責大部分，這裡是自己的顏色) */
+[data-bs-theme="dark"] {
+  --app-nav-bg: #1c1f23;
+  --lv-red: #ea868f;
+  --lv-yellow: #ffda6a;
+  --lv-green: #75b798;
+  --lv-personal: #adb5bd;
+  --lv-busy: #495057;
+  --role-leader: #ffda6a;
+  --role-faculty: #ea868f;
+  --role-member: #75b798;
+  --role-admin: #a98eda;
+  --unread-bg: #3a3320;
+  --console-bg: #0d0f11;
+  --console-fg: #ced4da;
+  --chat-user-bg: #1f3a5f;
+  --chat-bot-bg: #2b3035;
+}

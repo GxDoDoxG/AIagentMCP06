@@ -1,0 +1,54 @@
+{
+  "_說明": "範本：複製這個檔案、改掉底線開頭的檔名 (例如 calendar_server.json)，填好內容就會被讀到。llm 和 inputSchema 用英文、簡短 (送給 LLM)；zh 用中文、詳細 (只給人看)。改完跑 python api_doc_server.py --check",
+  "module": "calendar_server.py",
+  "llm": {
+    "description": "Schedules: add events, record busy time, find common free time."
+  },
+  "zh": {
+    "description": "排行程、登記沒空的時間、查空閒時間",
+    "details": [
+      "這裡可以寫這個檔案的設計、資料怎麼存、跟哪些檔案合作，寫越細越好"
+    ]
+  },
+  "functions": [
+    {
+      "name": "find_free_time",
+      "category": "calendar",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": ["group_id"],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {"type": "string", "description": "Group ID, e.g. g001"},
+          "days": {"type": "integer", "description": "How many days ahead to search (default 7)"}
+        },
+        "required": ["group_id"]
+      },
+      "llm": {
+        "description": "Find time slots in the next few days when every member of the group is free.",
+        "returns": "list of free time slots"
+      },
+      "zh": {
+        "description": "找出接下來幾天，小組每個人都有空的時段",
+        "params": {
+          "group_id": "小組 ID (由程式從登入的小組填，不讓 LLM 填)",
+          "days": "往後找幾天，不給就是 7 天"
+        },
+        "returns": "空閒時段的 list，例如 [{\"start\": \"2026-12-09 14:00\", \"end\": \"2026-12-09 16:00\"}]",
+        "errors": [
+          {"status": 404, "when": "找不到小組"}
+        ],
+        "steps": [
+          "用 database.group_view 拿這組的事情 (含組員個人的沒空時段)",
+          "把重複的行程展開成每一天",
+          "從每天 08:00 到 22:00 扣掉所有人有事的時間，剩下的就是大家都有空的"
+        ],
+        "notes": [
+          "個人的事情只拿來算空閒時間，不會顯示內容"
+        ],
+        "expose_reason": "唯讀，可以讓 LLM 用"
+      }
+    }
+  ]
+}
