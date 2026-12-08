@@ -7,11 +7,14 @@ one JSON-RPC message per line.
 Only one tool for now: save_meeting
   - Saves one meeting (outline, start time, end time, location, members) to meetings.json
   - Any field that isn't mentioned is stored as "nothing"
-  - Returns the saved record as a small table
+  - Returns the saved record as an envelope (structured data + a small table for display)
 """
 import json
 import sys
 from pathlib import Path
+
+from common import error_envelope, make_envelope, normalize_meeting, to_mcp_result  # common.py 要跟這個檔放同一層
+from write_guard import scan_object_for_injection
 
 DATA_FILE = Path(__file__).with_name("meetings.json")  # meetings.json next to this file
 NOTHING = "nothing"
@@ -76,7 +79,10 @@ def load_meetings() -> list:
     text = DATA_FILE.read_text(encoding="utf-8-sig").strip()
     if not text:  # An empty file just means "no meetings yet"
         return []
-    return json.loads(text)
+    data = json.loads(text)
+    if not isinstance(data, list):
+        raise ValueError("meetings.json must contain a JSON array")
+    return data
 
 
 def save_meetings(meetings: list):
@@ -92,18 +98,21 @@ def format_table(meeting: dict) -> str:
     return "\n".join(lines)
 
 
-def save_meeting(args: dict) -> str:
+def save_meeting(args: dict) -> dict:  # 改成回傳 meeting dict，表格交給 handle_request 去做
     meetings = load_meetings()
-    meeting = {"id": len(meetings) + 1}
+    next_id = max((m.get("id", 0) for m in meetings if isinstance(m, dict) and isinstance(m.get("id"), int)), default=0) + 1
+    meeting = {"id": next_id}
     for field in FIELDS:
         meeting[field] = clean(args.get(field))
     meetings.append(meeting)
     save_meetings(meetings)
-    return format_table(meeting)
+    return meeting
 
 
 # ===== 3. JSON-RPC handling =====
 def handle_request(req: dict):
+    if not isinstance(req, dict):
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
     if "id" not in req:  # A notification (e.g. notifications/initialized): never reply
         return None
 
@@ -120,8 +129,27 @@ def handle_request(req: dict):
     elif method == "tools/list":  # The client asks which tools exist
         result = {"tools": TOOLS}
     elif method == "tools/call" and params.get("name") == "save_meeting":
-        text = save_meeting(params.get("arguments") or {})
-        result = {"content": [{"type": "text", "text": text}]}
+        args = params.get("arguments") or {}
+        injection_hits = scan_object_for_injection(args)
+        if injection_hits:
+            env = error_envelope(
+                "meeting",
+                "save_meeting",
+                "偵測到疑似提示注入指令，已拒絕寫入：" + "；".join(injection_hits),
+                args,
+            )
+            result = to_mcp_result(env)
+            return {"jsonrpc": "2.0", "id": req_id, "result": result}
+        try:
+            meeting = save_meeting(args)
+            env = make_envelope("meeting", "save_meeting",
+                                data={"meeting": normalize_meeting(meeting)},
+                                display=format_table(meeting),
+                                input_summary=f"會議 #{meeting['id']}",
+                                arguments=args)
+        except (json.JSONDecodeError, ValueError, OSError) as e:
+            env = error_envelope("meeting", "save_meeting", f"無法讀取或寫入 meetings.json：{e}", args)
+        result = to_mcp_result(env)
     else:
         message = f"Unknown method or tool: {method} {params.get('name') or ''}".strip()
         return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": message}}
@@ -130,17 +158,22 @@ def handle_request(req: dict):
 
 
 def main():
+    sys.stdin.reconfigure(encoding="utf-8")
     # stdout is reserved for JSON-RPC messages; print debug output to stderr instead
     for line in sys.stdin:
         line = line.strip()
         if not line:
             continue
-        req = json.loads(line)
+        req = None
         try:
+            req = json.loads(line)
             res = handle_request(req)
+        except json.JSONDecodeError:
+            res = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
         except Exception as e:  # Report the error instead of crashing, so the client isn't left waiting
             print(f"[server error] {e!r}", file=sys.stderr)
-            res = {"jsonrpc": "2.0", "id": req.get("id"), "error": {"code": -32603, "message": str(e)}}
+            req_id = req.get("id") if isinstance(req, dict) else None
+            res = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32603, "message": str(e)}}
         if res:
             # json.dumps escapes non-ASCII as \uXXXX by default, so every line is pure ASCII
             # and won't get garbled on Windows if the two processes use different encodings
