@@ -1,0 +1,85 @@
+{
+  "module": "notify.py",
+  "llm": {
+    "description": "Send MCP progress notifications from a server while a tool runs."
+  },
+  "zh": {
+    "description": "server 執行工具時送進度通知 (MCP 的 notifications/progress)，chat_service 收到後即時印出。\nclient 沒帶 progressToken 就什麼都不送，舊的 client 不受影響。",
+    "details": [
+      "每次 tools/call 先 begin(params) (state_store.begin 會呼叫)，之後每一步 progress(\"說明\")"
+    ]
+  },
+  "functions": [
+    {
+      "name": "begin",
+      "category": "progress",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "params": {
+            "type": "object",
+            "description": "JSON-RPC params of the request"
+          }
+        },
+        "required": []
+      },
+      "llm": {
+        "description": "Remember the progressToken of this request and reset the step count.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "記住這次請求 params._meta.progressToken，步驟從 0 開始算。",
+        "params": {
+          "params": "這次請求的 params (裡面的 _meta.progressToken 用來送進度)"
+        },
+        "returns": "沒有回傳值",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "progress",
+      "category": "progress",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "What is being done now"
+          },
+          "total": {
+            "type": "integer",
+            "description": "Total steps if known"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      },
+      "llm": {
+        "description": "Print one progress notification if the client asked for them.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "送一行進度通知 (第幾步、說明)；client 沒帶 progressToken 就不送。",
+        "params": {
+          "message": "現在在做什麼 (給使用者看)",
+          "total": "總共幾步 (知道的話)"
+        },
+        "returns": "沒有回傳值",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

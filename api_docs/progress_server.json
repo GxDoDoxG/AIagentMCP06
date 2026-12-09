@@ -1,0 +1,436 @@
+{
+  "module": "progress_server.py",
+  "llm": {
+    "description": "Progress agent server: add tasks, update status, progress report; plus meeting result reports (reports.py)."
+  },
+  "zh": {
+    "description": "進度 Agent 的 MCP server：新增任務、更新狀態、進度報告；再加上 reports.py 的會議成果回報、批准、貢獻度。\nadd_task 只有組長、教授可以用 (account.TOOL_RULES，handle_request 先檢查)。",
+    "details": [
+      "原本的工具：add_task、update_task_status、get_progress_report",
+      "新增 (reports.py)：report_done、review_report、get_contribution"
+    ]
+  },
+  "functions": [
+    {
+      "name": "today",
+      "category": "time",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Today's date; env PROGRESS_TODAY fixes it for tests.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "今天的日期；有設 PROGRESS_TODAY 環境變數就用它 (測試固定日期)。",
+        "params": {},
+        "returns": "date",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "load_state",
+      "category": "data",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Load team data through state_store (database).",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "讀團隊資料：改成透過 state_store 從 database 讀 (原本讀 project_state.json)，格式不變。",
+        "params": {},
+        "returns": "{members, tasks}",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "save_state",
+      "category": "data",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "object",
+            "description": "Team data (members, tasks)"
+          }
+        },
+        "required": [
+          "state"
+        ]
+      },
+      "llm": {
+        "description": "Save team data through state_store (database).",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "存團隊資料：改成透過 state_store 寫進 database，名字不在這組會丟錯誤。",
+        "params": {
+          "state": "團隊資料 {members, tasks}"
+        },
+        "returns": "沒有回傳值",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "next_task_id",
+      "category": "task",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tasks": {
+            "type": "array",
+            "description": "Task list"
+          }
+        },
+        "required": [
+          "tasks"
+        ]
+      },
+      "llm": {
+        "description": "Next task id like t5.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "下一個任務編號：找最大的 tN 再加 1。",
+        "params": {
+          "tasks": "任務清單 (舊格式的 tasks)"
+        },
+        "returns": "例如 \"t5\"",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "find_tasks",
+      "category": "task",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tasks": {
+            "type": "array",
+            "description": "Task list"
+          },
+          "key": {
+            "type": "string",
+            "description": "Task id or title"
+          }
+        },
+        "required": [
+          "tasks",
+          "key"
+        ]
+      },
+      "llm": {
+        "description": "Find tasks by id (t3 or 3) or title.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "用任務編號 (t3 或 3) 或標題找任務：先完全相符，再互相包含。",
+        "params": {
+          "tasks": "任務清單 (舊格式的 tasks)",
+          "key": "任務編號 (t3、3) 或標題"
+        },
+        "returns": "找到的任務清單",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "days_text",
+      "category": "format",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "days": {
+            "type": "integer",
+            "description": "Days left (negative is overdue)"
+          }
+        },
+        "required": [
+          "days"
+        ]
+      },
+      "llm": {
+        "description": "Days left as text (overdue, due today, N days left).",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "剩幾天轉成文字：逾期 N 天、今天到期、剩 N 天、無期限。",
+        "params": {
+          "days": "剩幾天 (負的代表逾期)"
+        },
+        "returns": "文字",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "task_line",
+      "category": "format",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "t": {
+            "type": "object",
+            "description": "One task"
+          }
+        },
+        "required": [
+          "t"
+        ]
+      },
+      "llm": {
+        "description": "One line for a task.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "一個任務排成一行：編號、標題、負責人、期限、狀態。",
+        "params": {
+          "t": "一個任務"
+        },
+        "returns": "一行文字",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "candidates_text",
+      "category": "format",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tasks": {
+            "type": "array",
+            "description": "Task list"
+          }
+        },
+        "required": [
+          "tasks"
+        ]
+      },
+      "llm": {
+        "description": "All tasks as lines (for asking which one).",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "把任務列成多行，找不到或有好幾個時給使用者選。",
+        "params": {
+          "tasks": "任務清單 (舊格式的 tasks)"
+        },
+        "returns": "多行文字",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "add_task",
+      "category": "tool",
+      "writes": true,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Add a task with owner and due date (leader or teacher).",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "新增任務：標題、負責人、期限。\n只有組長、教授可以用；負責人要是這組的人。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "update_task_status",
+      "category": "tool",
+      "writes": true,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Update a task's status.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "更新任務狀態 (todo、in_progress、blocked、done…)。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "get_progress_report",
+      "category": "tool",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Progress report: overdue, due soon, by owner.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "進度報告：逾期、快到期、每個人的任務；之後 client 會請 LLM 寫摘要。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "handle_request",
+      "category": "server",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "req": {
+            "type": "object",
+            "description": "JSON-RPC request"
+          }
+        },
+        "required": [
+          "req"
+        ]
+      },
+      "llm": {
+        "description": "Handle one JSON-RPC request (initialize, tools/list, tools/call).",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "處理一個 JSON-RPC 請求：initialize、tools/list、tools/call。\n通知 (沒有 id) 不回覆；不認得的方法回傳 -32601。",
+        "params": {
+          "req": "一個 JSON-RPC 請求"
+        },
+        "returns": "JSON-RPC 回覆；通知回傳 None",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "main",
+      "category": "server",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Read requests from stdin line by line and print replies.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "server 的主迴圈：stdin 一行一個 JSON-RPC 請求，回覆印到 stdout。\n解析失敗或程式錯誤會回 JSON-RPC 錯誤，不會讓 client 一直等。",
+        "params": {},
+        "returns": "沒有回傳值 (一直跑到 stdin 關掉)",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

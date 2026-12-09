@@ -1,0 +1,39 @@
+/* theme-light.css  亮色主題的顏色 (要換顏色改這裡就好；深色在 theme-dark.css)
+   學術風：白底深灰字，主色只用一個深藍；紅黃綠灰代表「誰能修改」，保留但降低飽和度 */
+:root, [data-bs-theme="light"] {
+  --app-bg: #F6F7F9;
+  --app-surface: #FFFFFF;
+  --app-ink: #1E2530;
+  --app-muted: #5B6573;
+  --app-rule: #D9DEE5;
+  --app-accent: #1F3A5F;        /* 主色：深藍 */
+  --app-accent-soft: #E8EEF6;
+  --app-nav-bg: #FFFFFF;
+  --app-head-bg: #FFFFFF;
+
+  --lv-red: #A63D40;            /* 紅：有教授的事 */
+  --lv-yellow: #B7871F;         /* 黃：組長排的 */
+  --lv-green: #3F7D5A;          /* 綠：組員排的 */
+  --lv-personal: #6B7480;       /* 個人的事 */
+  --lv-busy: #A9B0BA;           /* 別人的「沒空」 */
+  --role-leader: #B7871F;       /* 公告：組長 */
+  --role-faculty: #A63D40;      /* 公告：教授 */
+  --role-member: #3F7D5A;       /* 公告：組員 */
+  --role-admin: #5A4E8C;        /* 公告：管理員 */
+  --unread-bg: #FBF6E9;
+  --console-bg: #1B2230;
+  --console-fg: #DCE3EC;
+  --chat-user-bg: #E8EEF6;
+  --chat-bot-bg: #F3F4F6;
+
+  --bs-body-bg: var(--app-bg);
+  --bs-body-color: var(--app-ink);
+  --bs-secondary-color: var(--app-muted);
+  --bs-border-color: var(--app-rule);
+  --bs-primary: #1F3A5F;
+  --bs-primary-rgb: 31, 58, 95;
+  --bs-link-color: #1F3A5F;
+  --bs-link-color-rgb: 31, 58, 95;
+  --bs-link-hover-color: #142740;
+  --bs-link-hover-color-rgb: 20, 39, 64;
+}

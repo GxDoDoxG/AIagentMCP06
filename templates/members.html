@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% set section = 'team' %}{% set subtab = 'members' %}
+{% block title %}組員管理{% endblock %}
+{% block content %}
+<h3 class="mb-3">{{ group.name }}：組員管理</h3>
+<table class="table align-middle">
+  <thead><tr><th>人</th><th>身分</th><th>技能 / 每週時數</th><th>動作</th></tr></thead>
+  <tbody>
+  {% for p in people %}
+  {% set i = info.get(p.id, {}) %}
+  <tr>
+    <td>{{ p.label }}</td>
+    <td>{{ role_names.get(p.role, p.role) }}</td>
+    <td>
+      {% if p.role != 'faculty' and (p.id == me or my_role == 'leader' or is_admin) %}
+      <form method="post" action="{{ url_for('group.member_info', uid=p.id) }}" class="d-flex gap-1" data-confirm="確定要更新嗎？">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <input class="form-control form-control-sm" name="skills" value="{{ (i.skills or [])|join(', ') }}" placeholder="技能，用逗號分開">
+        <input class="form-control form-control-sm" style="width: 6em" name="hours" value="{{ i.available_hours_per_week or '' }}" placeholder="時數">
+        <button class="btn btn-sm btn-outline-secondary">存</button>
+      </form>
+      {% elif p.role != 'faculty' %}{{ (i.skills or [])|join('、') }} {{ i.available_hours_per_week or '' }}{% endif %}
+    </td>
+    <td class="d-flex flex-wrap gap-1">
+      {% if p.role == 'member' %}
+      <form method="post" action="{{ url_for('group.nudge', uid=p.id) }}" data-confirm="確定要催促 {{ p.label }} 嗎？{{ '' if my_role == 'leader' else '(你不是組長，會變成請組長催)' }}">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}"><button class="btn btn-sm btn-outline-warning">催促</button>
+      </form>
+      {% endif %}
+      {% if p.role == 'member' and (can.remove_member or p.id == me) %}
+      <form method="post" action="{{ url_for('group.remove_member', uid=p.id) }}" data-confirm="確定要{{ '離開小組' if p.id == me else '把 ' ~ p.label ~ ' 移出小組' }}嗎？">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}"><button class="btn btn-sm btn-outline-danger">{{ '離開' if p.id == me else '移出' }}</button>
+      </form>
+      {% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+<div class="row g-3">
+  {% if can.add_member %}
+  <div class="col-md-4">
+    <form method="post" action="{{ url_for('group.add_member') }}" class="card card-body" data-confirm="確定要加這個人嗎？">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <label class="form-label">用帳號名加組員</label>
+      <input class="form-control mb-2" name="account" required>
+      <button class="btn btn-primary">加入</button>
+    </form>
+  </div>
+  {% endif %}
+  {% if can.change_leader %}
+  <div class="col-md-4">
+    <form method="post" action="{{ url_for('group.change_leader') }}" class="card card-body" data-confirm="換組長是大動作，確定要換嗎？">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <label class="form-label">換組長 (從組員選)</label>
+      <select class="form-select mb-2" name="account" required>
+        {% for p in people if p.role == 'member' %}<option value="{{ p.account }}">{{ p.label }}</option>{% endfor %}
+      </select>
+      <button class="btn btn-warning">換組長</button>
+    </form>
+  </div>
+  {% endif %}
+  {% if can.set_faculty %}
+  <div class="col-md-4">
+    <form method="post" action="{{ url_for('group.set_faculty') }}" class="card card-body" data-confirm="確定要改指導教授嗎？">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <label class="form-label">指導教授 (複選，至少一位)</label>
+      <select class="form-select mb-2" name="faculty" multiple required>
+        {% for t in teachers %}<option value="{{ t.id }}" {{ 'selected' if t.id in group.faculty }}>{{ t.account }} ({{ t.name }})</option>{% endfor %}
+      </select>
+      <button class="btn btn-primary">更新</button>
+    </form>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

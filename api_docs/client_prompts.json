@@ -1,0 +1,91 @@
+{
+  "module": "client_prompts.py",
+  "llm": {
+    "description": "Prompts: system prompt with tool routing rules, and the progress summary call."
+  },
+  "zh": {
+    "description": "提示：系統提示 (什麼話用哪個工具)、進度摘要。\n新工具的規則由 chat_service 接在系統提示後面 (new_tools.routing_text)。",
+    "details": []
+  },
+  "functions": [
+    {
+      "name": "system_prompt",
+      "category": "prompt",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "has_assign": {
+            "type": "boolean",
+            "description": "Whether the assign server is connected"
+          },
+          "user_input": {
+            "type": "string",
+            "description": "What the user typed"
+          }
+        },
+        "required": [
+          "has_assign"
+        ]
+      },
+      "llm": {
+        "description": "System prompt with routing rules and team data.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "系統提示：路由規則、團隊資料、日期換算。",
+        "params": {
+          "has_assign": "assign server 有沒有連上 (決定提示要不要放分派規則)",
+          "user_input": "使用者這次輸入的原話"
+        },
+        "returns": "提示文字",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "summarize",
+      "category": "prompt",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_input": {
+            "type": "string",
+            "description": "What the user typed"
+          },
+          "env": {
+            "type": "object",
+            "description": "Result envelope"
+          }
+        },
+        "required": [
+          "user_input",
+          "env"
+        ]
+      },
+      "llm": {
+        "description": "Ask the LLM to write a progress summary from the report data.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "請 LLM 依進度資料寫摘要。",
+        "params": {
+          "user_input": "使用者這次輸入的原話",
+          "env": "工具回傳的信封 (dict)"
+        },
+        "returns": "摘要文字",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

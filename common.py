@@ -9,7 +9,6 @@ common.py  共通輸出格式 v1.0
   Server: make_envelope(...) -> to_mcp_result(...)        回傳給 Client
   Client: parse_envelope(result) -> print(env["display"])  給人看
           log_run(env, user_input, model)                  AGENT_RUNS_LOG=1 時寫入 agent_runs.jsonl
-                                                           (寫入前由 privacy.py 移除原話、遮蔽姓名與金鑰)
 """
 import json
 import os
@@ -170,8 +169,23 @@ def summarize_member_workload(tasks: list) -> dict[str, dict]:
     return summary
 
 
+def _database_state():
+    """改 (state_store.py)：團隊資料透過 database 的 API 拿 (預設那組)，不讀 project_state.json；沒有 state_store.py 才回傳 None"""
+    try:
+        import state_store
+    except ImportError:
+        return None
+    return state_store.state_of_group(state_store.current_group())
+
+
 def load_project_context(state_path: Path) -> str:
     """讀取 project_state.json 並轉成供 LLM 參考的團隊與任務摘要（含目前任務負載）。"""
+    try:  # 改：用 database 的 API，不直接讀檔
+        state = _database_state()
+    except ValueError as e:  # 例如還沒有小組，或有好幾個小組、不知道是哪一組
+        return f"無法讀取團隊資料：{e}"
+    if state is not None:
+        return format_project_context(state)
     if not state_path.exists():
         return (
             "project_state.json 尚未建立。請先複製 project_state.sample.json 為 project_state.json，"
@@ -184,7 +198,11 @@ def load_project_context(state_path: Path) -> str:
             return "project_state.json 根節點必須為 JSON 物件。"
     except Exception:
         return "project_state.json 讀取失敗，請確認 JSON 格式正確。"
+    return format_project_context(state)
 
+
+def format_project_context(state: dict) -> str:
+    """改：從 load_project_context 拆出來的排版部分，database 和 project_state.json 共用"""
     members = state.get("members") or []
     tasks = state.get("tasks") or []
     workload = summarize_member_workload(tasks)
@@ -339,18 +357,16 @@ def parse_envelope(result: dict) -> dict:
 
 
 def log_run(envelope: dict, user_input: str = "", model: str = ""):
-    """
-    只有 AGENT_RUNS_LOG=1 時才追加執行紀錄。
-    寫入前一律經過 privacy.sanitize_run()：不保存使用者原話，只留字數；
-    組員姓名換成「成員1、成員2…」，金鑰換成 [REDACTED]。
-    """
+    """只有 AGENT_RUNS_LOG=1 時才追加執行紀錄。"""
     if os.getenv("AGENT_RUNS_LOG", "").strip().lower() not in {"1", "true", "yes"}:
         return
 
-    from privacy import sanitize_run  # 放在這裡，只有要寫紀錄時才載入
-
-    row = {"logged_at": datetime.now().isoformat(timespec="seconds")}
-    row.update(sanitize_run(envelope, user_input=user_input, model=model))
+    row = {
+        "logged_at": datetime.now().isoformat(timespec="seconds"),
+        "user_input": user_input,
+        "model": model,
+        "envelope": envelope,
+    }
     with LOG_FILE.open("a", encoding="utf-8") as f:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
 

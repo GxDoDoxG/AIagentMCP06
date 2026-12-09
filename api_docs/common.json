@@ -1,0 +1,756 @@
+{
+  "module": "common.py",
+  "llm": {
+    "description": "Shared helpers: env loading, parsing, team context for prompts, result envelopes, run log, format checks.",
+    "internal": {
+      "_database_state": "Team data of the default group through state_store."
+    }
+  },
+  "zh": {
+    "description": "共用工具：讀 .env、解析參數、團隊資料摘要 (給系統提示)、信封格式、執行紀錄、格式檢查。\n團隊資料改成透過 state_store 從 database 拿。",
+    "details": [
+      "信封：make_envelope / error_envelope 做，to_mcp_result 包成 MCP 結果，parse_envelope 拆開",
+      "AGENTS 是認得的 Agent 名稱；新的 Agent 由 new_tools.register 加進去"
+    ],
+    "internal": {
+      "_database_state": "透過 state_store 拿預設那組的團隊資料；沒有 state_store 才回傳 None"
+    }
+  },
+  "functions": [
+    {
+      "name": "configure_stdio",
+      "category": "env",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Force UTF-8 stdin and stdout (Windows).",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "把標準輸入輸出設成 UTF-8 (Windows 預設不是)。",
+        "params": {},
+        "returns": "沒有回傳值",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "load_project_env",
+      "category": "env",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "base_dir": {
+            "type": "string",
+            "description": "Project folder"
+          }
+        },
+        "required": []
+      },
+      "llm": {
+        "description": "Load .env from the project, parent folder, then default paths.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "依序從專案、上層資料夾、預設路徑載入 .env。",
+        "params": {
+          "base_dir": "專案資料夾"
+        },
+        "returns": "沒有回傳值",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "get_cloudflare_credentials",
+      "category": "env",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "base_dir": {
+            "type": "string",
+            "description": "Project folder"
+          }
+        },
+        "required": []
+      },
+      "llm": {
+        "description": "Load .env and return the Cloudflare account id and token.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "載入 .env，拿 Cloudflare Workers AI 的帳號和金鑰；沒有就丟錯誤。",
+        "params": {
+          "base_dir": "專案資料夾"
+        },
+        "returns": "(account_id, token)",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "parse_bool",
+      "category": "parse",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "description": "Value to convert"
+          },
+          "default": {
+            "type": "boolean",
+            "description": "Value when empty"
+          }
+        },
+        "required": [
+          "value"
+        ]
+      },
+      "llm": {
+        "description": "Parse a boolean safely ('false' is False).",
+        "returns": "boolean"
+      },
+      "zh": {
+        "description": "安全地轉成布林值，'false' 不會變成 True。",
+        "params": {
+          "value": "要轉換或檢查的值",
+          "default": "空的時候回傳的值"
+        },
+        "returns": "True / False",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "parse_date",
+      "category": "parse",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "description": "Value to convert"
+          }
+        },
+        "required": [
+          "value"
+        ]
+      },
+      "llm": {
+        "description": "Parse YYYY-MM-DD into a date, or None.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "YYYY-MM-DD (或 ISO 時間開頭) 轉成 date，看不懂回傳 None。",
+        "params": {
+          "value": "要轉換或檢查的值"
+        },
+        "returns": "date 或 None",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "parse_tool_arguments",
+      "category": "parse",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "raw": {
+            "type": "string",
+            "description": "Raw arguments from the LLM"
+          }
+        },
+        "required": [
+          "raw"
+        ]
+      },
+      "llm": {
+        "description": "Parse tool arguments from the LLM (dict, JSON or broken).",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "解析 LLM 回傳的工具參數：dict、JSON 字串、空值；壞掉的 JSON 會放進 _raw_arguments。",
+        "params": {
+          "raw": "LLM 回傳的原始參數 (字串或 dict)"
+        },
+        "returns": "參數 dict",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "get_member_hours",
+      "category": "team",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "member": {
+            "type": "object",
+            "description": "One member"
+          }
+        },
+        "required": [
+          "member"
+        ]
+      },
+      "llm": {
+        "description": "Weekly hours of a member (supports old field names).",
+        "returns": "number"
+      },
+      "zh": {
+        "description": "成員每週可用時數，先讀 available_hours_per_week，也認得舊欄位。",
+        "params": {
+          "member": "一位成員 (dict 或名字)"
+        },
+        "returns": "時數或 None",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "summarize_member_workload",
+      "category": "team",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tasks": {
+            "type": "array",
+            "description": "Task list"
+          }
+        },
+        "required": [
+          "tasks"
+        ]
+      },
+      "llm": {
+        "description": "Unfinished task count and ids per member.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "每個人還沒完成的任務數、任務編號、已完成數。",
+        "params": {
+          "tasks": "任務清單 (舊格式的 tasks)"
+        },
+        "returns": "{名字: 負載}",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "load_project_context",
+      "category": "team",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "state_path": {
+            "type": "string",
+            "description": "Path of project_state.json"
+          }
+        },
+        "required": [
+          "state_path"
+        ]
+      },
+      "llm": {
+        "description": "Team and task summary text for the system prompt.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "給系統提示的團隊和任務摘要；改成先從 database 拿 (state_path 留著相容)。",
+        "params": {
+          "state_path": "project_state.json 的路徑 (現在改從 database 讀)"
+        },
+        "returns": "<project_state_data> 區塊文字",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "format_project_context",
+      "category": "team",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "object",
+            "description": "Team data (members, tasks)"
+          }
+        },
+        "required": [
+          "state"
+        ]
+      },
+      "llm": {
+        "description": "Format team data as the summary text.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "把團隊資料排成摘要文字 (從 load_project_context 拆出來，database 和舊檔案共用)。",
+        "params": {
+          "state": "團隊資料 {members, tasks}"
+        },
+        "returns": "<project_state_data> 區塊文字",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "none_if_missing",
+      "category": "parse",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "description": "Value to convert"
+          }
+        },
+        "required": [
+          "value"
+        ]
+      },
+      "llm": {
+        "description": "'nothing', 'none' or empty becomes None; else a trimmed string.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "'nothing'、'none'、空字串轉成 None，其他轉成去掉空白的字串。",
+        "params": {
+          "value": "要轉換或檢查的值"
+        },
+        "returns": "字串或 None",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "split_names",
+      "category": "parse",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "description": "Value to convert"
+          }
+        },
+        "required": [
+          "value"
+        ]
+      },
+      "llm": {
+        "description": "'Chen, Lin' becomes ['Chen', 'Lin'].",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "人名字串拆成清單；沒有人回傳 []。",
+        "params": {
+          "value": "要轉換或檢查的值"
+        },
+        "returns": "名字清單",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "normalize_meeting",
+      "category": "parse",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "record": {
+            "type": "object",
+            "description": "One record in meetings.json"
+          }
+        },
+        "required": [
+          "record"
+        ]
+      },
+      "llm": {
+        "description": "Convert a meetings.json record to the shared meeting format.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "meetings.json 的一筆紀錄轉成共通格式。",
+        "params": {
+          "record": "meetings.json 的一筆紀錄"
+        },
+        "returns": "meeting",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "make_envelope",
+      "category": "envelope",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "agent": {
+            "type": "string",
+            "description": "Agent name"
+          },
+          "tool": {
+            "type": "string",
+            "description": "Tool name"
+          },
+          "data": {
+            "type": "object",
+            "description": "Result data"
+          },
+          "display": {
+            "type": "string",
+            "description": "Text for people"
+          },
+          "status": {
+            "type": "string",
+            "description": "ok, needs_clarification or error"
+          },
+          "input_summary": {
+            "type": "string",
+            "description": "One-line summary of the input"
+          },
+          "warnings": {
+            "type": "array",
+            "description": "Warnings"
+          },
+          "arguments": {
+            "type": "object",
+            "description": "Original tool arguments"
+          }
+        },
+        "required": [
+          "agent",
+          "tool"
+        ]
+      },
+      "llm": {
+        "description": "Build a result envelope (agent, tool, status, display, data, warnings).",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "做一個回傳信封：agent、tool、status、display、data、warnings，meta 放原始參數。",
+        "params": {
+          "agent": "Agent 名稱：meeting、assign、progress、conflict…",
+          "tool": "工具名稱，例如 add_task",
+          "data": "信封裡的 data",
+          "display": "給人看的文字",
+          "status": "ok / needs_clarification / error",
+          "input_summary": "這次輸入的一句話描述",
+          "warnings": "提醒事項",
+          "arguments": "LLM 傳進工具的原始參數，查幻覺時對照用"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "error_envelope",
+      "category": "envelope",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "agent": {
+            "type": "string",
+            "description": "Agent name"
+          },
+          "tool": {
+            "type": "string",
+            "description": "Tool name"
+          },
+          "message": {
+            "type": "string",
+            "description": "Error message"
+          },
+          "arguments": {
+            "type": "object",
+            "description": "Original tool arguments"
+          }
+        },
+        "required": [
+          "agent",
+          "tool",
+          "message"
+        ]
+      },
+      "llm": {
+        "description": "Build an error envelope.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "做一個 status 是 error 的信封，display 是錯誤訊息。",
+        "params": {
+          "agent": "Agent 名稱：meeting、assign、progress、conflict…",
+          "tool": "工具名稱，例如 add_task",
+          "message": "錯誤訊息",
+          "arguments": "LLM 傳進工具的原始參數，查幻覺時對照用"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "to_mcp_result",
+      "category": "envelope",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "envelope": {
+            "type": "object",
+            "description": "Result envelope"
+          }
+        },
+        "required": [
+          "envelope"
+        ]
+      },
+      "llm": {
+        "description": "Wrap an envelope as a tools/call result.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "信封轉成 JSON 字串放進 content[0].text。",
+        "params": {
+          "envelope": "工具回傳的信封"
+        },
+        "returns": "MCP 結果",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "parse_envelope",
+      "category": "envelope",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "description": "tools/call result"
+          }
+        },
+        "required": [
+          "result"
+        ]
+      },
+      "llm": {
+        "description": "Read the envelope back from a tools/call result.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "從 tools/call 的結果拆出信封；壞掉時回傳 error 信封。",
+        "params": {
+          "result": "tools/call 回傳的 result"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "log_run",
+      "category": "log",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "envelope": {
+            "type": "object",
+            "description": "Result envelope"
+          },
+          "user_input": {
+            "type": "string",
+            "description": "What the user typed"
+          },
+          "model": {
+            "type": "string",
+            "description": "Model name"
+          }
+        },
+        "required": [
+          "envelope"
+        ]
+      },
+      "llm": {
+        "description": "Append a run record when AGENT_RUNS_LOG=1.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "AGENT_RUNS_LOG=1 時把這次執行寫進紀錄檔 (chat_service 會先把名字換成代號)。",
+        "params": {
+          "envelope": "工具回傳的信封",
+          "user_input": "使用者這次輸入的原話",
+          "model": "模型名稱"
+        },
+        "returns": "沒有回傳值",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "check_envelope",
+      "category": "check",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "env": {
+            "type": "object",
+            "description": "Result envelope"
+          }
+        },
+        "required": [
+          "env"
+        ]
+      },
+      "llm": {
+        "description": "List format problems of an envelope.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "檢查信封格式 (欄位、agent、status)，回傳問題清單；只檢查不修正。",
+        "params": {
+          "env": "工具回傳的信封 (dict)"
+        },
+        "returns": "問題清單",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "check_task",
+      "category": "check",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task": {
+            "type": "object",
+            "description": "One task"
+          }
+        },
+        "required": [
+          "task"
+        ]
+      },
+      "llm": {
+        "description": "List format problems of a task.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "檢查任務的欄位值合不合約定，回傳問題清單。",
+        "params": {
+          "task": "一個任務 (dict)"
+        },
+        "returns": "問題清單",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

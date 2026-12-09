@@ -1,0 +1,48 @@
+{
+  "module": "judgement_server.py",
+  "llm": {
+    "description": "Complaint agent server: file an anonymous complaint (rules in complaints.py)."
+  },
+  "zh": {
+    "description": "抱怨 Agent 的 MCP server：正式反映組員或組長，一律匿名；規則在 complaints.py (網頁也用同一份)。\n分析吵架、給建議還是用 conflict_server 的 mediate_conflict。",
+    "details": [
+      "「某某都不做事，組長亂批准」→ submit_complaint"
+    ]
+  },
+  "functions": [
+    {
+      "name": "submit_complaint",
+      "category": "tool",
+      "writes": true,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Resolve names and file the complaint.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "名字換成 ID，交給 complaints.submit，整理成信封。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    }
+  ]
+}

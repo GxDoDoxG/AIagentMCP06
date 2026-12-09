@@ -1,19 +1,6 @@
-# 金鑰：只上傳 .env.example，真正的 .env 留在自己電腦
 .env
-.env.*
-!.env.example
-
-# 執行紀錄：內含測試輸入，不上傳
-agent_runs.jsonl
-runs.jsonl
-*.log
-
-# 執行時產生的資料：內含組員姓名與會議內容
-project_state.json
-meetings.json
-
-# Python
 __pycache__/
-*.pyc
-.venv*/
-venv/
+.venv/
+.venv_mcp/
+data/
+_backup_前端原版/

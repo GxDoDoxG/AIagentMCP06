@@ -1,0 +1,470 @@
+{
+  "module": "precheck.py",
+  "llm": {
+    "description": "Pre-check before calling a tool: names, places, dates and times must come from the user's words; ask if not.",
+    "internal": {
+      "DateHit": "A date phrase found in the text and its date.",
+      "TimeHit": "A time phrase found in the text.",
+      "Field": "Field rule: name, label, kind, required.",
+      "Issue": "A problem found in one field.",
+      "_weekday_index": "Chinese weekday character to 0-6.",
+      "_safe_date": "Build a date or None if invalid.",
+      "_resolve_month_day": "Year for M/D without a year.",
+      "_in_text": "Whether a value appears in the text (spaces ignored).",
+      "_parse_date_value": "Parse a date value from the LLM.",
+      "_parse_datetime_value": "Parse a date-time value from the LLM.",
+      "_check_name": "Check one name field.",
+      "_check_names": "Check a list of names.",
+      "_check_place": "Check a place field.",
+      "_check_date": "Check a date field.",
+      "_check_datetime": "Check a date-time field.",
+      "_check_assign": "Check owners inside assign_tasks.",
+      "_parse_answer_date": "Parse a date from the user's answer.",
+      "_parse_answer_datetime": "Parse a date-time from the user's answer.",
+      "_set_value": "Write the answer back into the arguments.",
+      "_prompt_text": "Question text shown to the user.",
+      "_answer_for": "Ask until a usable answer or cancel.",
+      "_kind_of": "Field kind of a field name."
+    }
+  },
+  "zh": {
+    "description": "呼叫工具前的檢查：參數裡的人名、地點、日期時間要在原話裡找得到 (或在名單裡)，找不到就問使用者。\n規則在 FIELD_SPECS；新工具的欄位由 new_tools.register 加進去。",
+    "details": [
+      "流程：check_args 找問題 → _answer_for 問使用者 → _set_value 寫回 → 重新檢查 (最多 5 輪)",
+      "看不懂「中午」「早上」這種說法，所以 add_event 的時間不交給它檢查"
+    ],
+    "internal": {
+      "DateHit": "原話裡找到的日期片語和換算出來的日期",
+      "TimeHit": "原話裡找到的時間",
+      "Field": "欄位規則：名稱、中文名稱、種類、必填",
+      "Issue": "一個欄位的問題",
+      "_weekday_index": "星期幾的中文字轉成 0-6",
+      "_safe_date": "做日期，不合法回傳 None",
+      "_resolve_month_day": "沒寫年份的 M/D 算成哪一年",
+      "_in_text": "值有沒有出現在原話 (不管空白)",
+      "_parse_date_value": "解析 LLM 給的日期",
+      "_parse_datetime_value": "解析 LLM 給的日期時間",
+      "_check_name": "檢查一個人名欄位",
+      "_check_names": "檢查人名清單",
+      "_check_place": "檢查地點欄位",
+      "_check_date": "檢查日期欄位",
+      "_check_datetime": "檢查日期時間欄位",
+      "_check_assign": "檢查 assign_tasks 裡的負責人",
+      "_parse_answer_date": "從使用者的回答解析日期",
+      "_parse_answer_datetime": "從使用者的回答解析日期時間",
+      "_set_value": "把回答寫回參數",
+      "_prompt_text": "問使用者的文字",
+      "_answer_for": "一直問到有可用的答案或取消",
+      "_kind_of": "欄位名稱對應的種類"
+    }
+  },
+  "functions": [
+    {
+      "name": "get_today",
+      "category": "time",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Today's date; env PROGRESS_TODAY fixes it for tests.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "今天的日期；有設 PROGRESS_TODAY 環境變數就用它 (測試固定日期)。",
+        "params": {},
+        "returns": "date",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "cn2int",
+      "category": "parse",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Text to search"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "llm": {
+        "description": "Chinese or Arabic number text to int ('twenty-five' style).",
+        "returns": "integer"
+      },
+      "zh": {
+        "description": "中文或阿拉伯數字轉成整數：'12'、'十二'、'兩'；看不懂回傳 None。",
+        "params": {
+          "text": "要找的文字 (通常是原話)"
+        },
+        "returns": "整數或 None",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "find_dates",
+      "category": "parse",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Text to search"
+          },
+          "today": {
+            "type": "string",
+            "description": "Today's date (for tests)"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "llm": {
+        "description": "Date phrases in the text that map to one date.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "找原話裡可以換算成單一日期的片語 (明天、下週三、12/10…)。",
+        "params": {
+          "text": "要找的文字 (通常是原話)",
+          "today": "今天的日期 (測試時可以固定)"
+        },
+        "returns": "DateHit 清單",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "find_vague",
+      "category": "parse",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Text to search"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "llm": {
+        "description": "Vague date phrases (next week, early month).",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "找沒辦法換成確切日期的說法，例如「下週」「月初」。",
+        "params": {
+          "text": "要找的文字 (通常是原話)"
+        },
+        "returns": "片語清單",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "find_times",
+      "category": "parse",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Text to search"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "llm": {
+        "description": "Time phrases in the text (14:00, 2:30 pm in Chinese).",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "找時間：14:00、下午兩點半、晚上 7 點 15 分。",
+        "params": {
+          "text": "要找的文字 (通常是原話)"
+        },
+        "returns": "TimeHit 清單",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "date_hint",
+      "category": "prompt",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_input": {
+            "type": "string",
+            "description": "What the user typed"
+          },
+          "today": {
+            "type": "string",
+            "description": "Today's date (for tests)"
+          }
+        },
+        "required": [
+          "user_input"
+        ]
+      },
+      "llm": {
+        "description": "Date conversion hint for the system prompt.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "放進系統提示的日期換算結果；沒有日期回傳空字串。",
+        "params": {
+          "user_input": "使用者這次輸入的原話",
+          "today": "今天的日期 (測試時可以固定)"
+        },
+        "returns": "提示文字",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "load_known_names",
+      "category": "data",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Member names of the current group (via state_store).",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "這組的名單 (改成透過 state_store 拿)，assign_tasks 的名字算有來源。",
+        "params": {},
+        "returns": "名字集合",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "check_args",
+      "category": "check",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string",
+            "description": "Tool name"
+          },
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          },
+          "user_input": {
+            "type": "string",
+            "description": "What the user typed"
+          },
+          "today": {
+            "type": "string",
+            "description": "Today's date (for tests)"
+          },
+          "skip": {
+            "type": "array",
+            "description": "Fields already confirmed"
+          },
+          "known_names": {
+            "type": "array",
+            "description": "Names allowed in this group"
+          }
+        },
+        "required": [
+          "tool",
+          "args",
+          "user_input"
+        ]
+      },
+      "llm": {
+        "description": "Check arguments only; return problems.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "只檢查不修改，回傳問題清單；空的代表通過。",
+        "params": {
+          "tool": "工具名稱，例如 add_task",
+          "args": "LLM 傳進工具的參數 (dict)",
+          "user_input": "使用者這次輸入的原話",
+          "today": "今天的日期 (測試時可以固定)",
+          "skip": "已經確認過、不用再檢查的欄位",
+          "known_names": "這組的名單；有給就用這份，不讀檔"
+        },
+        "returns": "Issue 清單",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "TimeHit.hhmm",
+      "category": "parse",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Time as HH:MM text.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "時間轉成 HH:MM 文字。",
+        "params": {},
+        "returns": "例如 \"14:30\"",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "Issue.to_log",
+      "category": "log",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Problem as a dict for the run log.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "問題轉成 dict，寫進執行紀錄。",
+        "params": {},
+        "returns": "dict",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "run_precheck",
+      "category": "check",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string",
+            "description": "Tool name"
+          },
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          },
+          "user_input": {
+            "type": "string",
+            "description": "What the user typed"
+          },
+          "ask": {
+            "type": "object",
+            "description": "Function to ask the user"
+          },
+          "show": {
+            "type": "object",
+            "description": "Function to print"
+          },
+          "today": {
+            "type": "string",
+            "description": "Today's date (for tests)"
+          },
+          "known_names": {
+            "type": "array",
+            "description": "Names allowed in this group"
+          }
+        },
+        "required": [
+          "tool",
+          "args",
+          "user_input"
+        ]
+      },
+      "llm": {
+        "description": "Check and fix arguments by asking the user.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "檢查並修正參數：有問題就問使用者，使用者取消回傳 None。",
+        "params": {
+          "tool": "工具名稱，例如 add_task",
+          "args": "LLM 傳進工具的參數 (dict)",
+          "user_input": "使用者這次輸入的原話",
+          "ask": "問使用者的函式 (預設 input)",
+          "show": "印訊息的函式 (預設 print)",
+          "today": "今天的日期 (測試時可以固定)",
+          "known_names": "這組的名單；有給就用這份，不讀檔"
+        },
+        "returns": "(修正後的參數或 None, 問題清單)",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

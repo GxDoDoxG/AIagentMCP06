@@ -36,6 +36,8 @@ from common import (
 )
 from write_guard import scan_object_for_injection
 
+import state_store  # 改：讀寫資料改由 state_store.py 處理 (透過 database 的 API)
+
 AGENT = "assign"
 STATE_FILE = Path(__file__).with_name("project_state.json")
 
@@ -153,20 +155,13 @@ def today() -> date:
 
 
 def load_state() -> dict:
-    state = {}
-    if STATE_FILE.exists():
-        text = STATE_FILE.read_text(encoding="utf-8-sig").strip()
-        if text:
-            state = json.loads(text)
-            if not isinstance(state, dict):
-                raise ValueError("project_state.json 根節點必須是 JSON 物件")
-    state.setdefault("members", [])
-    state.setdefault("tasks", [])
-    return state
+    # 改 (state_store.py)：資料透過 database 的 API 讀，不再用 project_state.json；格式跟原本一樣
+    return state_store.load_state()
 
 
 def save_state(state: dict):
-    STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    # 改 (state_store.py)：透過 database 的 API 存
+    state_store.save_state(state)
 
 
 def find_tasks(tasks: list, task_key: str) -> list:
@@ -308,8 +303,6 @@ def _process_assignments(args: dict, tool_name: str, apply_changes: bool) -> dic
     warnings = []
     changed = False
 
-    if not STATE_FILE.exists():
-        warnings.append("project_state.json 尚未建立，可先複製 project_state.sample.json 為 project_state.json")
 
     for item in assignments:
         if not isinstance(item, dict):
@@ -592,8 +585,6 @@ def get_team_and_tasks(args: dict) -> dict:
         if isinstance(t, dict) and not none_if_missing(t.get("owner")) and t.get("status") != "done"
     ]
     warnings = []
-    if not STATE_FILE.exists():
-        warnings.append("project_state.json 尚未建立，可先複製 project_state.sample.json 為 project_state.json")
 
     lines = ["團隊與任務現況", "-" * 50]
     if members:
@@ -659,7 +650,9 @@ def handle_request(req: dict):
     elif method == "tools/list":
         result = {"tools": TOOLS}
     elif method == "tools/call" and params.get("name") in HANDLERS:
-        envelope = HANDLERS[params["name"]](params.get("arguments") or {})
+        args = params.get("arguments") or {}
+        state_store.begin(args, params)  # 改 (state_store.py)：拿出 chat_service 加的 _group_id、_actor，記住進度通知的 progressToken
+        envelope = HANDLERS[params["name"]](args)
         result = to_mcp_result(envelope)
     else:
         message = f"Unknown method or tool: {method} {params.get('name') or ''}".strip()

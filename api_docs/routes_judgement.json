@@ -1,0 +1,96 @@
+{
+  "module": "routes_judgement.py",
+  "llm": {
+    "description": "Routes: conflicts and complaints list, handling, anonymous complaint form."
+  },
+  "zh": {
+    "description": "衝突和反映的路由：列表 (提出的人不顯示)、處理、匿名反映。\n打開列表時先檢查放太久沒處理的，自動轉給教授。",
+    "details": []
+  },
+  "functions": [
+    {
+      "name": "judgement",
+      "category": "route",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "List visible conflicts and complaints.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "看得到的衝突和反映 (組長看不到反映自己的)。",
+        "params": {},
+        "returns": "網頁",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "handle",
+      "category": "route",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "jid": {
+            "type": "string",
+            "description": "Judgement ID"
+          }
+        },
+        "required": [
+          "jid"
+        ]
+      },
+      "llm": {
+        "description": "Handle one: status, result, escalate.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "處理：改狀態、寫結果、轉給教授 (account.handle_judgement)。",
+        "params": {
+          "jid": "衝突 / 反映 ID (網址裡的)"
+        },
+        "returns": "導向",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "complaint",
+      "category": "route",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Anonymous complaint form.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "匿名反映 (complaints.submit)，也列出我提過的。",
+        "params": {},
+        "returns": "網頁或導向",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

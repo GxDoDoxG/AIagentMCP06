@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}管理{% endblock %}
+{% block content %}
+<ul class="nav nav-tabs mb-3">
+  <li class="nav-item"><a class="nav-link {{ 'active' if usage is not defined }}" href="{{ url_for('admin.admin') }}">帳號和小組</a></li>
+  <li class="nav-item"><a class="nav-link {{ 'active' if usage is defined }}" href="{{ url_for('admin.usage') }}">使用紀錄</a></li>
+</ul>
+{% if usage is defined %}
+<form class="row g-2 mb-3" method="get">
+  <div class="col-auto"><input class="form-control form-control-sm" name="account" value="{{ filters.get('account', '') }}" placeholder="帳號名"></div>
+  <div class="col-auto"><input class="form-control form-control-sm" name="action" value="{{ filters.get('action', '') }}" placeholder="動作 (例如 add_event、/team)"></div>
+  <div class="col-auto"><input class="form-control form-control-sm" type="date" name="since" value="{{ filters.get('since', '') }}"></div>
+  <div class="col-auto">~</div>
+  <div class="col-auto"><input class="form-control form-control-sm" type="date" name="until" value="{{ filters.get('until', '') }}"></div>
+  <div class="col-auto"><button class="btn btn-sm btn-outline-secondary">篩選</button></div>
+</form>
+<table class="table table-sm small">
+  <thead><tr><th>時間</th><th>誰</th><th>動作</th><th>結果</th><th>毫秒</th></tr></thead>
+  <tbody>
+  {% for r in usage %}
+  <tr><td>{{ r.time }}</td><td>{{ name(r.user_id) }}</td><td>{{ r.tool }}</td><td>{{ r.status }}</td><td>{{ r.duration_ms }}</td></tr>
+  {% else %}<tr><td colspan="5" class="text-muted">沒有紀錄</td></tr>{% endfor %}
+  </tbody>
+</table>
+{% else %}
+<form method="post" action="{{ url_for('admin.settings') }}" class="card card-body mb-3 d-flex flex-row align-items-center gap-3"
+      data-confirm="確定要改「問 API」的開放設定嗎？">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <b>問 API</b>
+  <span>{{ '目前：所有人都能用' if api_qa_open else '目前：只有管理員能用' }}</span>
+  <input type="hidden" name="api_qa_open" value="{{ '0' if api_qa_open else '1' }}">
+  <button class="btn btn-sm {{ 'btn-outline-danger' if api_qa_open else 'btn-success' }}">
+    {{ '關掉 (只給管理員)' if api_qa_open else '開放給所有人' }}</button>
+</form>
+<div class="row g-3">
+  <div class="col-lg-4">
+    <form method="post" action="{{ url_for('admin.staff') }}" class="card card-body" data-confirm="確定要建立這個帳號嗎？">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <h6>建老師或管理員帳號</h6>
+      <input class="form-control mb-2" name="account" placeholder="帳號名" pattern="[A-Za-z0-9_]{3,20}" required>
+      <input class="form-control mb-2" name="name" placeholder="姓名" required>
+      <input class="form-control mb-2" type="password" name="password" placeholder="密碼 (至少 6 個字)" minlength="6" required>
+      <select class="form-select mb-2" name="role"><option value="teacher">老師</option><option value="admin">管理員</option></select>
+      <button class="btn btn-primary">建立</button>
+    </form>
+  </div>
+  <div class="col-lg-4">
+    <div class="card"><div class="card-header">帳號 ({{ users|length }})</div>
+      <ul class="list-group list-group-flush small" style="max-height: 60vh; overflow: auto">
+        {% for u in users %}<li class="list-group-item">{{ u.account }} ({{ u.name }}) — {{ {'student': '學生', 'teacher': '老師', 'admin': '管理員'}[u.role] }}</li>{% endfor %}
+      </ul></div>
+  </div>
+  <div class="col-lg-4">
+    <div class="card"><div class="card-header">小組</div>
+      <div class="card-body pb-0">
+        <form class="d-flex gap-2" method="get"><input class="form-control form-control-sm" name="q" value="{{ q }}" placeholder="用組名查">
+          <button class="btn btn-sm btn-outline-secondary">查</button></form>
+      </div>
+      <ul class="list-group list-group-flush small">
+        {% for g in groups %}
+        <li class="list-group-item d-flex align-items-center">
+          <span>{{ g.name }}<br><span class="text-muted">組長 {{ name(g.leader) }}，{{ g.members|length }} 人，教授 {{ g.faculty|length }} 位</span></span>
+          <form method="post" action="{{ url_for('auth.select_group') }}" class="ms-auto" data-no-confirm>
+            <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="group_id" value="{{ g.id }}">
+            <button class="btn btn-sm btn-outline-primary">進入</button>
+          </form>
+        </li>
+        {% else %}<li class="list-group-item text-muted">沒有小組</li>{% endfor %}
+      </ul></div>
+  </div>
+</div>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,207 @@
+{
+  "module": "complaints.py",
+  "llm": {
+    "description": "Complaints about members or the leader: always anonymous, decide leader or teacher, auto-escalate old ones."
+  },
+  "zh": {
+    "description": "反映組員或組長的問題 (網頁 complaint.html 和 MCP 的 submit_complaint 共用)。\n提出的人一律匿名，只存在資料裡；交給教授的條件：反映組長、情況嚴重、嚴重的類別或字、同一個人被反映 3 次、放 7 天沒處理。",
+    "details": [
+      "submit：存一筆、判斷交給誰、通知 (通知裡沒有提出的人)",
+      "escalate_overdue：打開衝突頁或用聊天時檢查，超過 OVERDUE_DAYS 天沒處理就轉教授"
+    ]
+  },
+  "functions": [
+    {
+      "name": "work_record",
+      "category": "complaint",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          },
+          "uid": {
+            "type": "string",
+            "description": "User ID"
+          }
+        },
+        "required": [
+          "group_id",
+          "uid"
+        ]
+      },
+      "llm": {
+        "description": "Work record of a member in the group (tasks, finished, overdue, score).",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "被反映的人在這組的工作紀錄：工作幾件、完成、過期沒完成、貢獻分數、送審中。",
+        "params": {
+          "group_id": "小組 ID",
+          "uid": "使用者 ID"
+        },
+        "returns": "{tasks, finished, overdue, score, pending}",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "record_line",
+      "category": "complaint",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "uid": {
+            "type": "string",
+            "description": "User ID"
+          },
+          "r": {
+            "type": "object",
+            "description": "Work record"
+          }
+        },
+        "required": [
+          "uid",
+          "r"
+        ]
+      },
+      "llm": {
+        "description": "One line for a work record.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "工作紀錄排成一行 (帳號名 (姓名)：…)。",
+        "params": {
+          "uid": "使用者 ID",
+          "r": "工作紀錄 (work_record 的結果)"
+        },
+        "returns": "一行文字",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "submit",
+      "category": "complaint",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "actor": {
+            "type": "string",
+            "description": "User ID doing the action"
+          },
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          },
+          "target_ids": {
+            "type": "array",
+            "description": "User IDs complained about"
+          },
+          "category": {
+            "type": "string",
+            "description": "Category key"
+          },
+          "summary": {
+            "type": "string",
+            "description": "What happened"
+          },
+          "evidence": {
+            "type": "string",
+            "description": "Evidence (optional)"
+          },
+          "severe": {
+            "type": "boolean",
+            "description": "Marked as serious"
+          }
+        },
+        "required": [
+          "actor",
+          "group_id",
+          "target_ids",
+          "category",
+          "summary"
+        ]
+      },
+      "llm": {
+        "description": "Save an anonymous complaint, decide leader or teacher, and notify.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "存一筆反映 (一律匿名)，判斷交給組長還是教授並通知。\n不能反映自己或教授；被反映的人要是這組的組員。",
+        "params": {
+          "actor": "做這個動作的人 (user_id)",
+          "group_id": "小組 ID",
+          "target_ids": "被反映的人 (user_id 清單)",
+          "category": "類別：not_working、unfair_approval、personal_attack、academic_dishonesty、other",
+          "summary": "發生什麼事",
+          "evidence": "證據 (可以不填)",
+          "severe": "提出的人勾「情況嚴重」(聊天是 LLM 判斷)"
+        },
+        "returns": "{judgement, escalated, reasons, handlers, records}",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "escalate_overdue",
+      "category": "complaint",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          },
+          "days": {
+            "type": "integer",
+            "description": "Days without handling"
+          },
+          "now": {
+            "type": "string",
+            "description": "Current time (for tests)"
+          }
+        },
+        "required": [
+          "group_id"
+        ]
+      },
+      "llm": {
+        "description": "Move complaints not handled for N days to the teacher.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "還沒結案、在組長手上、超過 days 天沒處理的，轉給教授並通知。",
+        "params": {
+          "group_id": "小組 ID",
+          "days": "幾天沒處理就轉給教授 (預設 7)",
+          "now": "現在時間 (測試用，沒給用現在)"
+        },
+        "returns": "轉過去的 ID",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}
