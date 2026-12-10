@@ -1,7 +1,8 @@
 """
 complaints.py  反映組員或組長的問題 (網頁 complaint.html 和 MCP 的 submit_complaint 共用)
 
-提出的人一律匿名：存在資料裡 (算次數、讓本人看自己提過的)，網頁和通知都不會出現 (account.judgement_for)。
+提出的人一律匿名：網頁和通知都不會出現 (account.judgement_for)；
+存檔時也是加密的 (E1，anon_crypto.py)：只拿到 data/judgement.json 的人看不出是誰提的。
 交給教授 (escalated)，有下面任何一個就算：
   1. 反映的是組長 (組長看不到反映自己的)
   2. 很嚴重：提出的人勾「情況嚴重」(聊天是 LLM 判斷)，或類別是人身攻擊、學術倫理，或內容有嚴重的字 (SEVERE_WORDS)
@@ -12,6 +13,7 @@ complaints.py  反映組員或組長的問題 (網頁 complaint.html 和 MCP 的
 from datetime import datetime, timedelta
 
 import account
+import anon_crypto
 import database
 import reports
 import schedule
@@ -79,7 +81,8 @@ def submit(actor: str, group_id: str, target_ids: list, category: str, summary: 
             reasons.append(f"{account.display_name(t)} 已經被反映 {count} 次")
 
     records = {t: work_record(group_id, t) for t in targets}
-    item = database.add_judgement(group_id, type="complaint", submitter=actor, targets=targets, category=category,
+    item = database.add_judgement(group_id, type="complaint", **anon_crypto.seal_submitter(actor, group_id),   # E1：提出者加密後才存
+                                  targets=targets, category=category,
                                   summary=summary, evidence=(evidence or "").strip() or None, anonymous=True,
                                   one_sided=True, escalated=bool(reasons), escalate_reasons=reasons, records=records)
     handlers = sorted(group.get("faculty", [])) if account.for_faculty(item) else [group["leader"]]

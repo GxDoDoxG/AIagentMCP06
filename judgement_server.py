@@ -60,7 +60,7 @@ def submit_complaint(args: dict) -> dict:
     warnings = [] if result["handlers"] else ["這組還沒有教授，這筆反映先存著"]
     lines = [f"已送出反映 ({item['id']})：{'、'.join(display_name(t) for t in targets)}，"
              f"類別：{complaints.CATEGORY_NAMES[item['category']]}",
-             "匿名：誰都看不到是你提的 (只有後台資料存著)",
+             "匿名：誰都看不到是你提的 (後台資料也加密了，只拿到資料檔看不出是誰)",
              f"交給：{'教授' if result['escalated'] else '組長'}" + (f" (原因：{'；'.join(reasons)})" if reasons else ""),
              "-" * 40, "系統裡的工作紀錄 (給處理的人對照)："]
     lines += [complaints.record_line(t, result["records"][t]) for t in targets]
