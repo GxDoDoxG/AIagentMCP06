@@ -4,3 +4,4 @@ __pycache__/
 .venv_mcp/
 data/
 _backup_前端原版/
+keys/

@@ -65,6 +65,7 @@ import re
 import sys
 from datetime import timedelta
 
+import anon_crypto
 import database
 import schedule
 from database import DataError
@@ -400,7 +401,7 @@ def for_faculty(judgement: dict) -> bool:
 
 
 def can_view_judgement(viewer: str, judgement: dict) -> bool:
-    if judgement.get("submitter") == viewer or is_admin(viewer):
+    if anon_crypto.is_submitter(judgement, viewer) or is_admin(viewer):     # E1：比對 HMAC 標籤，不解密
         return True
     role = role_of(viewer, judgement.get("group_id"))
     if role == "leader":                                # 組長看不到抱怨自己的
@@ -412,10 +413,7 @@ def judgement_for(viewer: str, judgement: dict):
     """viewer 看得到的版本；看不到回傳 None。提出的人一律匿名：除了本人，submitter 都是 None"""
     if not can_view_judgement(viewer, judgement):
         return None
-    result = dict(judgement)
-    if viewer != result.get("submitter"):
-        result["submitter"] = None
-    return result
+    return anon_crypto.public_view(judgement, viewer)   # E1：拿掉密文和標籤；本人看到自己，其他人 None
 
 
 def visible_judgements(viewer: str, group_id: str = None, status: str = None) -> list:
@@ -457,8 +455,9 @@ def handle_judgement(actor: str, judgement_id: str, status: str = None, result: 
             database.add_notification(teacher, "complaint", f"有一筆反映轉給你處理 ({judgement_id})",
                                       judgement_id=judgement_id)
     updated = database.update_judgement(judgement_id, **fields)
-    if status == "closed" and judgement.get("status") != "closed" and judgement.get("submitter"):
-        database.add_notification(judgement["submitter"], "complaint",
+    submitter = anon_crypto.open_submitter(judgement) if status == "closed" else None   # E1：只有結案通知才解密
+    if status == "closed" and judgement.get("status") != "closed" and submitter:
+        database.add_notification(submitter, "complaint",
                                   f"你提的反映 ({judgement_id}) 已經結案" + (f"：{result.strip()}" if result else ""),
                                   judgement_id=judgement_id)
     return judgement_for(actor, updated)
