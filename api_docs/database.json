@@ -1,0 +1,2653 @@
+{
+  "module": "database.py",
+  "llm": {
+    "description": "Data layer: reads and writes all JSON data (users, groups, items, conflicts, notifications, usage log).",
+    "internal": {
+      "DataError": "Exception raised when a rule is broken: DataError(message, status=400); status 400 bad data (the default), 403 not allowed, 404 not found, 409 duplicate or conflict.",
+      "_now": "Current time as a string like 2026-12-07 22:10.",
+      "_path": "File name to full path: account -> data/account.json.",
+      "_FileLock": "Cross-process file lock: acquire() creates a .lock file (O_CREAT|O_EXCL), retries every 0.01 s, gives up after 10 s; a lock older than 30 s is treated as stale and deleted. release() deletes it.",
+      "_writing": "Context manager for writes: takes the thread lock, then the file lock; counts nesting depth so an API calling another API does not deadlock.",
+      "_stamp": "Modification time and size of the files, used to tell whether a cache entry is stale.",
+      "_cached": "Cache core: if the file stamp is unchanged and the entry is younger than CACHE_SECONDS it is a hit (moved to the end, a copy is returned); otherwise loader() is called and the result stored with _put.",
+      "_put": "Store an entry in the cache; when there are more than CACHE_MAX_ENTRIES, drop the least recently used ones from the front (LRU).",
+      "_invalidate": "After writing a file, drop every cache entry that used that file.",
+      "_read_file": "Actually read the JSON file; a missing file gives an empty list or dict.",
+      "_load": "Read a data file through the cache (every read uses this).",
+      "_save": "Save atomically: write a temp file, replace the original with os.replace, then _invalidate.",
+      "_next_id": "Next ID: the largest number so far plus 1, zero-padded to 3 digits (u001, g002).",
+      "_find": "Find the record with this ID in a list; None if not found.",
+      "_require": "Like _find, but raises DataError 404 when not found."
+    }
+  },
+  "zh": {
+    "description": "所有 JSON 資料的讀寫 API (資料層)。\n整個專案只有這個檔案會開 JSON 檔；網頁、帳號 (account.py)、MCP server 都呼叫它。資料用 ID 互相綁定：使用者、小組、事情各存一份，關係另外存 (小組→組員、使用者→事情)。寫入都要先拿檔案鎖，讀取都經過快取。",
+    "details": [
+      "寫入的 API 都包在 with _writing() 裡：先拿檔案鎖才讀改存，做完才放開；多個程式同時寫也不會互相蓋掉",
+      "讀資料都經過 _load()：先查快取 (用檔案修改時間判斷過期)，回傳的是複本",
+      "快取最多 CACHE_MAX_ENTRIES 筆，滿了丟掉最久沒用的 (LRU)",
+      "違反規則丟出 DataError(訊息, 狀態碼)：400 資料不對、403 沒權限、404 找不到、409 重複或衝突",
+      "權限 (誰可以做) 不在這裡判斷，交給 account.py",
+      "組員在這組的技能、每週可用時數存在 group.json 的 member_info (set_member_info / member_info)",
+      "announcement.json 存公告 (發的人、身分、內容)；notifications_of 拿全部提醒；find_groups 用組名查"
+    ],
+    "files": {
+      "account.json": "所有使用者 [{id, account, name, role, password_hash, created_at}]",
+      "group.json": "小組 [{id, name, goal, leader, faculty: [user_id], created_at}]",
+      "group_assignment.json": "小組 → 組員 {group_id: [user_id, ...]}",
+      "assignment.json": "所有的事情 [{id, group_id, title, created_by, status, ...}]",
+      "user_assignment.json": "使用者 → 事情 {user_id: [assignment_id, ...]}",
+      "judgement.json": "衝突、抱怨 [{id, group_id, status, ...}]",
+      "notification.json": "提醒 [{id, to, type, message, read, created_at}]",
+      "usage_log.jsonl": "使用紀錄，一行一筆 {time, user_id, group_id, tool, status, duration_ms}"
+    },
+    "internal": {
+      "DataError": "違反規則時丟出的錯誤：DataError(訊息, 狀態碼)，沒給狀態碼就是 400；400 資料不對、403 沒權限、404 找不到、409 重複或衝突",
+      "_now": "現在時間，格式 2026-12-07 22:10",
+      "_path": "檔名轉成完整路徑：account → data/account.json",
+      "_FileLock": "檔案鎖：acquire() 建立 .lock 檔，建得出來就是拿到鎖；別人建了就每 0.01 秒再試，10 秒拿不到就放棄；鎖檔超過 30 秒當作拿鎖的程式當掉，直接刪掉。release() 刪掉鎖檔",
+      "_writing": "寫入時用 with 包住：先拿執行緒鎖，再拿檔案鎖；用 depth 記住包了幾層，最外層才真的拿、放檔案鎖，所以 API 裡再呼叫 API 不會卡住",
+      "_stamp": "檔案的修改時間和大小，判斷快取過期沒",
+      "_cached": "快取主體：修改時間沒變、沒超過 CACHE_SECONDS → 命中，移到最後面，回傳複本；不然呼叫 loader() 重新載入，再交給 _put",
+      "_put": "放進快取；超過 CACHE_MAX_ENTRIES 就從最前面 (最久沒用的) 開始丟 (LRU)",
+      "_invalidate": "自己寫了某個檔案，用到這個檔案的快取全部丟掉",
+      "_read_file": "真的去讀檔；檔案不存在回傳預設的空 list 或空 dict",
+      "_load": "讀檔，經過快取 (大家都用這個)",
+      "_save": "存檔：先寫暫存檔再換掉原檔，再呼叫 _invalidate",
+      "_next_id": "下一個 ID：目前最大的號碼加 1，補零到 3 位 (u001、g002)；超過 999 就自動變 4 位 (u1000)，不會用完",
+      "_find": "在 list 裡找 ID 相同的那筆，找不到回傳 None",
+      "_require": "跟 _find 一樣，但找不到就丟出 404"
+    }
+  },
+  "functions": [
+    {
+      "name": "set_data_dir",
+      "category": "setup",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Folder path"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "llm": {
+        "description": "Switch the data folder and clear the cache.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "換資料存放的資料夾，同時清空快取。\n平常資料放在 database.py 旁邊的 data/ (或環境變數 DATA_DIR 指定的地方)。測試時會呼叫它換到暫存資料夾，才不會弄髒真的資料。快取記的是舊資料夾的內容，所以換資料夾一定要一起清空，不然會讀到舊資料。",
+        "params": {
+          "path": "新的資料夾路徑，字串或 Path 都可以，例如 \"test_data\"；資料夾不存在也沒關係，第一次存檔時會自動建立"
+        },
+        "returns": "沒有回傳值 (None)",
+        "errors": [],
+        "steps": [
+          "`global DATA_DIR`：宣告要改的是檔案最上面的全域變數，不是在函式裡建一個新的區域變數",
+          "`DATA_DIR = Path(path)`：轉成 Path，之後 `_path()` 組檔名都用它",
+          "`clear_cache()`：清空快取和命中統計，舊資料夾的快取不能再用"
+        ],
+        "notes": [],
+        "expose_reason": "測試用"
+      }
+    },
+    {
+      "name": "create_user",
+      "category": "user",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "Login account"
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "student",
+              "teacher",
+              "admin"
+            ],
+            "description": "User role"
+          },
+          "password_hash": {
+            "type": "string",
+            "description": "Hashed password"
+          }
+        },
+        "required": [
+          "account",
+          "name",
+          "role",
+          "password_hash"
+        ]
+      },
+      "llm": {
+        "description": "Create a user account.",
+        "returns": "object (user, includes password_hash)"
+      },
+      "zh": {
+        "description": "新增一個使用者 (註冊帳號)，存進 account.json。\n密碼不在這裡處理：網頁收到密碼後先交給 account.py 雜湊，再把雜湊後的字串傳進來，所以 account.json 裡不會有原本的密碼。ID 由程式自動產生 (u001、u002…)，同一個帳號不能註冊兩次。",
+        "params": {
+          "account": "登入用的帳號，例如 \"s1101\"；不能跟別人重複",
+          "name": "顯示的名字，例如 \"陳小明\"；問答時程式會用名字找人",
+          "role": "身分，只能是 student (學生)、teacher (老師)、admin (管理員) 其中一個",
+          "password_hash": "已經雜湊過的密碼 (account.py 產生的字串，例如 \"pbkdf2:sha256:...\")，不是原本的密碼"
+        },
+        "returns": "新的使用者 dict，例如 {\"id\": \"u005\", \"account\": \"s1101\", \"name\": \"陳小明\", \"role\": \"student\", \"password_hash\": \"pbkdf2:...\", \"created_at\": \"2026-12-07 22:10\"}\n裡面有 password_hash，回傳給網頁前要拿掉",
+        "errors": [
+          {
+            "status": 400,
+            "when": "身分不對"
+          },
+          {
+            "status": 409,
+            "when": "帳號重複"
+          }
+        ],
+        "steps": [
+          "`if role not in ROLES`：先檢查身分，不是 student / teacher / admin 就丟 DataError (400)；這一步不用讀檔，所以還沒拿鎖",
+          "`with _writing():`：拿鎖，接下來讀、改、存的過程中，其他程式不能同時寫",
+          "`users = _load(\"account\")`：讀出所有使用者 (經過快取)",
+          "`any(u.get(\"account\") == account for u in users)`：一個一個比對，帳號已經有人用就丟 409",
+          "`_next_id(\"account\", users)`：目前最大的號碼加 1 當新 ID (已經有 u004 就給 u005)；`_now()` 記下建立時間",
+          "`users.append(user)` 再 `_save(\"account\", users)`：加進 list、存檔，回傳新的使用者"
+        ],
+        "notes": [],
+        "expose_reason": "註冊走網頁，只給程式或網頁 (有權限檢查) 呼叫，不讓 LLM 直接用"
+      }
+    },
+    {
+      "name": "get_user",
+      "category": "user",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "description": "User ID, e.g. u001"
+          }
+        },
+        "required": [
+          "user_id"
+        ]
+      },
+      "llm": {
+        "description": "Get a user by ID.",
+        "returns": "object | null"
+      },
+      "zh": {
+        "description": "用使用者 ID 找人，找不到回傳 None。\n很多地方都會用到：例如登入後用 session 裡的 user_id 拿自己的資料，或問答時把程式找到的 ID 換回名字。只讀不寫，所以不用拿鎖。",
+        "params": {
+          "user_id": "使用者 ID，例如 \"u001\""
+        },
+        "returns": "使用者 dict (含 password_hash)，例如 {\"id\": \"u001\", \"account\": \"s1101\", \"name\": \"陳小明\", \"role\": \"student\", ...}；找不到回傳 None (不會丟錯誤)",
+        "errors": [],
+        "steps": [
+          "`_load(\"account\")`：讀出所有使用者 (有快取，通常不用真的讀檔)",
+          "`_find(..., user_id)`：一筆一筆找 id 相同的那筆，找不到回傳 None"
+        ],
+        "notes": [],
+        "expose_reason": "回傳含密碼雜湊，不能給 LLM"
+      }
+    },
+    {
+      "name": "find_user_by_account",
+      "category": "user",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "Login account"
+          }
+        },
+        "required": [
+          "account"
+        ]
+      },
+      "llm": {
+        "description": "Find a user by login account.",
+        "returns": "object | null"
+      },
+      "zh": {
+        "description": "用帳號找使用者，登入時用。\n登入流程：網頁收到帳號密碼 → 用這個函式找到那個人 → account.py 用他的 password_hash 檢查密碼對不對。找不到回傳 None，網頁就顯示「帳號或密碼錯誤」。",
+        "params": {
+          "account": "登入用的帳號，例如 \"s1101\""
+        },
+        "returns": "使用者 dict (含 password_hash，檢查密碼要用)；找不到回傳 None",
+        "errors": [],
+        "steps": [
+          "`_load(\"account\")`：讀出所有使用者",
+          "`next((u for u in ... if u.get(\"account\") == account), None)`：從頭找第一個帳號相同的；generator 找到就停，不用看完整個 list，都沒有就回傳 None"
+        ],
+        "notes": [],
+        "expose_reason": "登入用，只給程式或網頁 (有權限檢查) 呼叫，不讓 LLM 直接用"
+      }
+    },
+    {
+      "name": "find_users_by_name",
+      "category": "user",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Display name"
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "llm": {
+        "description": "Find users by display name (names can repeat).",
+        "returns": "array of user"
+      },
+      "zh": {
+        "description": "用名字找人，名字可能重複，所以回傳 list。\nstate_store 把舊格式的名字 (例如任務負責人「小明」) 換成 user_id 時用；找到 0 個代表沒有帳號，找到 2 個以上代表同名，要請使用者說清楚。",
+        "params": {
+          "name": "名字，例如 \"小明\"；前後空白不算"
+        },
+        "returns": "使用者 dict 的 list (含 password_hash)；沒有就是 []",
+        "errors": [],
+        "steps": [
+          "名字去掉前後空白，空的直接回傳 []",
+          "`_load(\"account\")` 讀出所有人，留下名字一樣的"
+        ],
+        "notes": [],
+        "expose_reason": "資料層的函式，由規則層和 server 呼叫，不直接給 LLM"
+      }
+    },
+    {
+      "name": "list_users",
+      "category": "user",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string",
+            "enum": [
+              "student",
+              "teacher",
+              "admin"
+            ],
+            "description": "Only this role"
+          }
+        },
+        "required": []
+      },
+      "llm": {
+        "description": "List users, optionally by role.",
+        "returns": "array of user"
+      },
+      "zh": {
+        "description": "列出使用者，可以只列某一種身分。\n例如建立小組時要選指導教授，就呼叫 list_users(\"teacher\") 拿到所有老師做成下拉選單；不給 role 就列出所有人 (管理員頁面用)。",
+        "params": {
+          "role": "要列哪一種身分：\"student\"、\"teacher\" 或 \"admin\"；不給 (None) 就列全部"
+        },
+        "returns": "使用者 dict 的 list，例如 [{\"id\": \"u010\", \"name\": \"王老師\", \"role\": \"teacher\", ...}]；沒有符合的回傳空 list",
+        "errors": [],
+        "steps": [
+          "`_load(\"account\")`：讀出所有使用者",
+          "list comprehension：`role is None` (沒指定) 就全部留下，不然只留 role 相同的"
+        ],
+        "notes": [],
+        "expose_reason": "回傳含密碼雜湊，只給程式或網頁 (有權限檢查) 呼叫，不讓 LLM 直接用"
+      }
+    },
+    {
+      "name": "update_user",
+      "category": "user",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "description": "User ID, e.g. u001"
+          },
+          "name": {
+            "type": "string",
+            "description": "New name"
+          },
+          "password_hash": {
+            "type": "string",
+            "description": "New hashed password"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "student",
+              "teacher",
+              "admin"
+            ],
+            "description": "New role"
+          }
+        },
+        "required": [
+          "user_id"
+        ]
+      },
+      "llm": {
+        "description": "Update a user's name, password hash or role.",
+        "returns": "object (user)"
+      },
+      "zh": {
+        "description": "修改使用者的名字、密碼雜湊或身分；ID 和帳號不能改。\n用 **fields 接收要改的欄位，只給想改的就好，例如 update_user(\"u001\", name=\"陳大明\")。改密碼時一樣要先交給 account.py 雜湊，再把雜湊傳進來。",
+        "params": {
+          "user_id": "要改的人，例如 \"u001\"",
+          "name": "新名字，例如 \"陳大明\"",
+          "password_hash": "新的密碼雜湊 (account.py 產生的)",
+          "role": "新身分：student / teacher / admin"
+        },
+        "returns": "改好的使用者 dict (含 password_hash)",
+        "errors": [
+          {
+            "status": 400,
+            "when": "改了不允許的欄位或身分不對"
+          },
+          {
+            "status": 404,
+            "when": "找不到使用者"
+          }
+        ],
+        "steps": [
+          "`allowed = {\"name\", \"password_hash\", \"role\"}`：只允許改這三個；`set(fields) - allowed` 不是空的 (例如想改 id 或 account) 就丟 400",
+          "有給 role 就檢查是不是 ROLES 其中一個，不是就丟 400",
+          "`with _writing():` 拿鎖，`_load(\"account\")` 讀出所有人",
+          "`_require(users, user_id, \"使用者\")`：找到這個人，找不到直接丟 404",
+          "`user.update(fields)`：把 fields 裡的欄位蓋過去；user 是 users 裡那一筆的參考，所以改它就等於改到 users",
+          "`_save(\"account\", users)` 存檔，回傳改好的人"
+        ],
+        "notes": [],
+        "expose_reason": "改密碼、改身分只能走網頁，管理員才能改別人的"
+      }
+    },
+    {
+      "name": "delete_user",
+      "category": "user",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "description": "User ID, e.g. u001"
+          }
+        },
+        "required": [
+          "user_id"
+        ]
+      },
+      "llm": {
+        "description": "Delete a user and remove them from groups and items.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "刪除使用者，同時把他從所有小組、教授名單、事情綁定裡拿掉。\n還是某一組組長的人不能刪，因為每組一定要有組長，要先用 change_leader 換人。為了不留下「指向不存在的人」的資料，會一次改 4 個檔案。",
+        "params": {
+          "user_id": "要刪的人，例如 \"u003\""
+        },
+        "returns": "沒有回傳值 (None)",
+        "errors": [
+          {
+            "status": 404,
+            "when": "找不到使用者"
+          },
+          {
+            "status": 409,
+            "when": "還是某組的組長"
+          }
+        ],
+        "steps": [
+          "`with _writing():` 拿鎖；`_require(users, user_id, \"使用者\")` 確認這個人存在，不存在丟 404",
+          "`leading = [g[\"name\"] for g in groups if g.get(\"leader\") == user_id]`：找出他當組長的小組；有的話丟 409，訊息列出是哪幾組",
+          "`for gid in members:` 每一組的組員名單都用 list comprehension 把他濾掉",
+          "`for g in groups:` 每一組的 faculty (教授名單) 也把他濾掉",
+          "`links.pop(user_id, None)`：刪掉他在 user_assignment 的整個事情清單 (給預設值 None，沒有這個 key 也不會出錯)",
+          "依序存 group_assignment、group、user_assignment，最後才把他從 account.json 拿掉"
+        ],
+        "notes": [
+          "他建立的事情還在，created_by 會指向已刪除的 ID",
+          "給他的提醒沒有一起刪",
+          "這個人在小組的技能、時數 (member_info) 也會一起刪掉"
+        ],
+        "expose_reason": "只有管理員可以，只給程式或網頁 (有權限檢查) 呼叫，不讓 LLM 直接用"
+      }
+    },
+    {
+      "name": "create_group",
+      "category": "group",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [
+        "leader_id"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Group name"
+          },
+          "goal": {
+            "type": "string",
+            "description": "Group goal"
+          },
+          "leader_id": {
+            "type": "string",
+            "description": "User ID, e.g. u001"
+          }
+        },
+        "required": [
+          "name",
+          "goal",
+          "leader_id"
+        ]
+      },
+      "llm": {
+        "description": "Create a group; the creator becomes its leader.",
+        "returns": "object (group, without members)"
+      },
+      "zh": {
+        "description": "建立一個新小組，建立的人自動成為組長，也是第一個組員。\n小組的基本資料 (名稱、目標、組長、教授) 存在 group.json；誰是組員另外存在 group_assignment.json (小組 ID → user_id 的 list)。所以「每組一定有一個組長、組長也是組員」從建立的那一刻就成立。",
+        "params": {
+          "name": "小組名稱，例如 \"AI 專題第 3 組\"",
+          "goal": "小組目標，例如 \"期末做出行程衝突提醒 App\"",
+          "leader_id": "建立小組的人 (會變成組長)，例如 \"u001\"；必須是學生"
+        },
+        "returns": "新的小組 dict，例如 {\"id\": \"g002\", \"name\": \"AI 專題第 3 組\", \"goal\": \"...\", \"leader\": \"u001\", \"faculty\": [], \"created_at\": \"...\"}\n不含組員名單；要組員名單用 get_group",
+        "errors": [
+          {
+            "status": 404,
+            "when": "找不到使用者"
+          },
+          {
+            "status": 400,
+            "when": "不是學生"
+          }
+        ],
+        "steps": [
+          "`with _writing():` 拿鎖",
+          "`_require(_load(\"account\"), leader_id, \"使用者\")`：確認這個人存在 (404)；`user.get(\"role\") != \"student\"` 不是學生就丟 400",
+          "`_next_id(\"group\", groups)` 產生小組 ID (g001、g002…)，leader 設成他，faculty 先是空的 list",
+          "`members[group[\"id\"]] = [leader_id]`：在 group_assignment 加上這組，第一個組員就是組長",
+          "先存 group 再存 group_assignment，回傳小組"
+        ],
+        "notes": [],
+        "expose_reason": "建立小組走網頁 new_group.html"
+      }
+    },
+    {
+      "name": "get_group",
+      "category": "group",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [
+        "group_id"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID, e.g. g001"
+          }
+        },
+        "required": [
+          "group_id"
+        ]
+      },
+      "llm": {
+        "description": "Get a group with its member IDs.",
+        "returns": "object (group + members) | null"
+      },
+      "zh": {
+        "description": "拿一個小組的資料，加上組員名單。\n小組資料和組員名單分開存在兩個檔案，這個函式把兩邊合成一個 dict，所以 add_member、change_leader 這些函式改完都用它回傳最新的小組。找不到回傳 None，不會丟錯誤。",
+        "params": {
+          "group_id": "小組 ID，例如 \"g001\""
+        },
+        "returns": "小組 dict 多一個 members，例如 {\"id\": \"g001\", \"name\": \"...\", \"leader\": \"u001\", \"faculty\": [\"u010\"], \"members\": [\"u001\", \"u003\"]}；找不到回傳 None",
+        "errors": [],
+        "steps": [
+          "`_find(_load(\"group\"), group_id)`：從 group.json 找這組，找不到就回傳 None",
+          "`_load(\"group_assignment\").get(group_id, [])`：拿這組的組員 ID，沒有就給空 list",
+          "`{**group, \"members\": ...}`：`**group` 把小組的欄位展開複製一份，再加上 members，不會改到快取裡的資料"
+        ],
+        "notes": [],
+        "expose_reason": "唯讀；group_id 由程式從登入的小組填"
+      }
+    },
+    {
+      "name": "list_groups",
+      "category": "group",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "List all groups.",
+        "returns": "array of group"
+      },
+      "zh": {
+        "description": "列出所有小組 (不含組員名單)。\nstate_store 用它判斷 database 裡有沒有小組 (有就用 database 模式)，以及只有一組時那組就是預設的。",
+        "params": {},
+        "returns": "小組 dict 的 list，例如 [{\"id\": \"g001\", \"name\": \"專題小組\", \"leader\": \"u001\", ...}]",
+        "errors": [],
+        "steps": [
+          "`_load(\"group\")`"
+        ],
+        "notes": [],
+        "expose_reason": "資料層的函式，由規則層和 server 呼叫，不直接給 LLM"
+      }
+    },
+    {
+      "name": "group_members",
+      "category": "group",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [
+        "group_id"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID, e.g. g001"
+          }
+        },
+        "required": [
+          "group_id"
+        ]
+      },
+      "llm": {
+        "description": "List a group's member IDs.",
+        "returns": "array of user ID"
+      },
+      "zh": {
+        "description": "拿一個小組的組員 ID 名單 (組長也在裡面)。\n只要名單、不需要小組其他資料時用，例如 assignments_of_group 要一個一個載入組員的個人事情時。",
+        "params": {
+          "group_id": "小組 ID，例如 \"g001\""
+        },
+        "returns": "user_id 的 list，例如 [\"u001\", \"u003\", \"u004\"]；沒有這組回傳空 list",
+        "errors": [],
+        "steps": [
+          "`_load(\"group_assignment\")` 讀出 {小組ID: [組員ID...]}",
+          "`.get(group_id, [])`：拿這組的名單，沒有這組就回傳空 list，不會丟錯誤"
+        ],
+        "notes": [],
+        "expose_reason": "唯讀"
+      }
+    },
+    {
+      "name": "groups_of_user",
+      "category": "group",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [
+        "user_id"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "description": "User ID, e.g. u001"
+          }
+        },
+        "required": [
+          "user_id"
+        ]
+      },
+      "llm": {
+        "description": "List the groups a user belongs to.",
+        "returns": "array of group (with members)"
+      },
+      "zh": {
+        "description": "找出這個人參加 (當組員) 或指導 (當教授) 的所有小組。\n登入後首頁要列出「我的小組」，my_view 就是呼叫它。學生會出現在組員名單，老師會出現在 faculty，兩種都算。",
+        "params": {
+          "user_id": "使用者 ID，例如 \"u001\""
+        },
+        "returns": "小組 dict 的 list，每個都含 members (用 get_group 拿的)；一組都沒有回傳空 list",
+        "errors": [],
+        "steps": [
+          "`members = _load(\"group_assignment\")` 先讀組員名單",
+          "`for g in _load(\"group\")`：每一組都看 `user_id in members.get(g[\"id\"], [])` (是組員) 或 `user_id in g.get(\"faculty\", [])` (是教授)，有一個成立就算",
+          "符合的用 `get_group(g[\"id\"])` 拿完整資料 (含 members)"
+        ],
+        "notes": [],
+        "expose_reason": "唯讀；user_id 由程式從登入的人填"
+      }
+    },
+    {
+      "name": "role_in_group",
+      "category": "group",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "description": "User ID, e.g. u001"
+          },
+          "group_id": {
+            "type": "string",
+            "description": "Group ID, e.g. g001"
+          }
+        },
+        "required": [
+          "user_id",
+          "group_id"
+        ]
+      },
+      "llm": {
+        "description": "Get a user's role in a group.",
+        "returns": "\"leader\" | \"member\" | \"faculty\" | null"
+      },
+      "zh": {
+        "description": "回傳這個人在這組的身分：組長、組員、指導教授，或不屬於這組。\naccount.py 判斷權限時用它，例如只有組長能換組長、只有教授能訂紅色等級的事。database.py 本身不判斷權限，只提供這個資訊。",
+        "params": {
+          "user_id": "要查的人，例如 \"u003\"",
+          "group_id": "哪一組，例如 \"g001\""
+        },
+        "returns": "字串 \"leader\"、\"member\" 或 \"faculty\"；不屬於這組或沒有這組回傳 None",
+        "errors": [],
+        "steps": [
+          "`group = get_group(group_id)`：拿小組和組員名單，沒有這組就回傳 None",
+          "`group[\"leader\"] == user_id` → \"leader\"；一定要先判斷這個，因為組長也在組員名單裡，先判斷組員的話組長會被當成 member",
+          "`user_id in group[\"members\"]` → \"member\"",
+          "`user_id in group.get(\"faculty\", [])` → \"faculty\"；都不是回傳 None"
+        ],
+        "notes": [],
+        "expose_reason": "權限判斷是程式的事，不讓 LLM 決定"
+      }
+    },
+    {
+      "name": "add_member",
+      "category": "group",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID, e.g. g001"
+          },
+          "user_id": {
+            "type": "string",
+            "description": "User ID, e.g. u001"
+          }
+        },
+        "required": [
+          "group_id",
+          "user_id"
+        ]
+      },
+      "llm": {
+        "description": "Add a student to a group.",
+        "returns": "object (group + members)"
+      },
+      "zh": {
+        "description": "把一個學生加進小組。\n組員名單存在 group_assignment.json (小組 ID → user_id 的 list)，加人就是在這組的 list 後面加上他的 ID。只有學生可以當組員 (老師要用 add_faculty)，同一個人不能加兩次。誰有權限加人不在這裡判斷，由 account.py 決定。",
+        "params": {
+          "group_id": "要加到哪一組，例如 \"g001\"",
+          "user_id": "要加的人，例如 \"u003\"；必須是學生"
+        },
+        "returns": "更新後的小組 (get_group 的結果)，members 裡已經有這個人，例如 {\"id\": \"g001\", ..., \"members\": [\"u001\", \"u003\"]}",
+        "errors": [
+          {
+            "status": 404,
+            "when": "小組或使用者找不到"
+          },
+          {
+            "status": 400,
+            "when": "不是學生"
+          },
+          {
+            "status": 409,
+            "when": "已經在這組"
+          }
+        ],
+        "steps": [
+          "`with _writing():` 拿鎖，避免兩個人同時加人時，後存的把先存的蓋掉",
+          "`_require(_load(\"group\"), group_id, \"小組\")`：確認小組存在，不存在丟 404",
+          "`user = _require(_load(\"account\"), user_id, \"使用者\")`：確認這個人存在 (404)；`user.get(\"role\") != \"student\"` 不是學生就丟 400",
+          "`if user_id in members.get(group_id, [])`：已經在這組就丟 409",
+          "`members.setdefault(group_id, []).append(user_id)`：這組還沒有名單時 setdefault 先放一個空 list，再把他加到最後",
+          "`_save(\"group_assignment\", members)` 存檔，`return get_group(group_id)` 回傳最新的小組"
+        ],
+        "notes": [],
+        "expose_reason": "用帳號 ID 綁定組員走網頁"
+      }
+    },
+    {
+      "name": "change_leader",
+      "category": "group",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID, e.g. g001"
+          },
+          "new_leader_id": {
+            "type": "string",
+            "description": "User ID, e.g. u001"
+          }
+        },
+        "required": [
+          "group_id",
+          "new_leader_id"
+        ]
+      },
+      "llm": {
+        "description": "Change the group leader to another member.",
+        "returns": "object (group + members)"
+      },
+      "zh": {
+        "description": "把組長換成另一個組員，每組永遠只有一個組長。\n組長存在 group.json 那一組的 leader 欄位 (只有一個值，不是 list)，所以換組長就是把 leader 改成新的人，舊組長自然就不是組長了。新組長必須已經是這組的組員；組長本來就在組員名單裡，所以原組長換完之後還是組員，不用另外處理。",
+        "params": {
+          "group_id": "哪一組，例如 \"g001\"",
+          "new_leader_id": "新組長，例如 \"u003\"；必須已經在這組的組員名單裡"
+        },
+        "returns": "更新後的小組 (get_group 的結果)，leader 已經是新的人",
+        "errors": [
+          {
+            "status": 404,
+            "when": "小組找不到"
+          },
+          {
+            "status": 400,
+            "when": "新組長不是組員"
+          }
+        ],
+        "steps": [
+          "`with _writing():` 拿鎖",
+          "`groups = _load(\"group\")`、`group = _require(groups, group_id, \"小組\")`：找到這組，不存在丟 404；group 是 groups 裡那一筆的參考，改它就是改 groups",
+          "`if new_leader_id not in _load(\"group_assignment\").get(group_id, [])`：新組長不是組員就丟 400 (DataError 沒給狀態碼，預設 400)",
+          "`group[\"leader\"] = new_leader_id`：直接覆蓋，所以組長永遠只有一個",
+          "`_save(\"group\", groups)` 存檔，回傳 `get_group(group_id)`"
+        ],
+        "notes": [
+          "誰可以換組長不在這裡判斷，交給 account.py"
+        ],
+        "expose_reason": "換組長走網頁，有權限檢查"
+      }
+    },
+    {
+      "name": "remove_member",
+      "category": "group",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID, e.g. g001"
+          },
+          "user_id": {
+            "type": "string",
+            "description": "User ID, e.g. u001"
+          }
+        },
+        "required": [
+          "group_id",
+          "user_id"
+        ]
+      },
+      "llm": {
+        "description": "Remove a member from a group.",
+        "returns": "object (group + members) | null"
+      },
+      "zh": {
+        "description": "讓一個人離開小組，或把他移出小組。\n有兩個特別規則：組長不能直接離開，要先用 change_leader 把組長交給別人 (不然這組會沒有組長)；如果他是這組最後一個人，離開時整組的資料 (小組、事情、衝突紀錄) 會用 delete_group 一起刪掉，回傳 None。",
+        "params": {
+          "group_id": "哪一組，例如 \"g001\"",
+          "user_id": "要離開的人，例如 \"u003\""
+        },
+        "returns": "更新後的小組 (get_group 的結果)；他是最後一個人、整組被刪掉時回傳 None",
+        "errors": [
+          {
+            "status": 404,
+            "when": "小組找不到或不在這組"
+          },
+          {
+            "status": 409,
+            "when": "組長要先換人"
+          }
+        ],
+        "steps": [
+          "`with _writing():` 拿鎖；`_require` 找到小組 (404)，`members.get(group_id, [])` 拿目前的名單",
+          "`if user_id not in current`：不在這組就丟 404",
+          "`if len(current) == 1`：只剩他一個 → `delete_group(group_id)` 刪掉整組，回傳 None；這個判斷放在組長檢查前面，因為最後一個人一定是組長，不先處理就永遠刪不掉",
+          "`if group[\"leader\"] == user_id`：他是組長 (而且還有別人) → 丟 409，要先換組長",
+          "`members[group_id] = [u for u in current if u != user_id]`：用 list comprehension 把他濾掉",
+          "存 group_assignment，回傳最新的小組"
+        ],
+        "notes": [
+          "delete_group 裡面也用 _writing()；_writing 會記住包了幾層 (depth)，同一個程式裡再拿一次鎖不會卡住",
+          "這個人在小組的技能、時數 (member_info) 也會一起刪掉"
+        ],
+        "expose_reason": "踢人、離開走網頁"
+      }
+    },
+    {
+      "name": "set_member_info",
+      "category": "group",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          },
+          "user_id": {
+            "type": "string",
+            "description": "User ID"
+          },
+          "skills": {
+            "type": "array",
+            "description": "Skills"
+          },
+          "available_hours_per_week": {
+            "type": "number",
+            "description": "Weekly hours"
+          }
+        },
+        "required": [
+          "group_id",
+          "user_id"
+        ]
+      },
+      "llm": {
+        "description": "Set a member's skills and weekly hours in a group.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "設定組員在這組的技能和每週可用時數 (assign_server 分工時會看)。\n存在 group.json 那一組的 member_info 裡 ({user_id: {...}})，所以同一個人在不同組可以填不一樣的時數。只給想改的欄位就好。",
+        "params": {
+          "group_id": "小組 ID，例如 \"g001\"",
+          "user_id": "組員，例如 \"u002\"",
+          "skills": "技能 list，例如 [\"前端\", \"文書\"]",
+          "available_hours_per_week": "每週可用時數，例如 6"
+        },
+        "returns": "這個人在這組設定好的資料，例如 {\"skills\": [\"前端\"], \"available_hours_per_week\": 6}",
+        "errors": [
+          {
+            "status": 400,
+            "when": "欄位不是 skills / available_hours_per_week"
+          },
+          {
+            "status": 404,
+            "when": "找不到小組，或這個人不在這組"
+          }
+        ],
+        "steps": [
+          "`set(info) - MEMBER_INFO_FIELDS` 有不認得的欄位就丟 400",
+          "`with _writing():` 拿鎖，`_require` 找到小組",
+          "這個人要在這組的組員名單裡，不然丟 404",
+          "`group.setdefault(\"member_info\", {}).setdefault(user_id, {})`：沒有就先建空的，再 `update(info)`",
+          "存 group.json"
+        ],
+        "notes": [],
+        "expose_reason": "資料層的函式，由規則層和 server 呼叫，不直接給 LLM"
+      }
+    },
+    {
+      "name": "member_info",
+      "category": "group",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          }
+        },
+        "required": [
+          "group_id"
+        ]
+      },
+      "llm": {
+        "description": "Skills and weekly hours of every member of a group.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "拿這組每個組員的技能和每週可用時數。\n沒設定過的人不會出現在結果裡。",
+        "params": {
+          "group_id": "小組 ID，例如 \"g001\""
+        },
+        "returns": "{user_id: {\"skills\": [...], \"available_hours_per_week\": n}}，例如 {\"u002\": {\"skills\": [\"前端\"], \"available_hours_per_week\": 6}}",
+        "errors": [],
+        "steps": [
+          "`_find(_load(\"group\"), group_id)` 找小組",
+          "回傳 member_info 的複本；沒有這組或沒設定過就是 {}"
+        ],
+        "notes": [],
+        "expose_reason": "資料層的函式，由規則層和 server 呼叫，不直接給 LLM"
+      }
+    },
+    {
+      "name": "add_faculty",
+      "category": "group",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID, e.g. g001"
+          },
+          "user_id": {
+            "type": "string",
+            "description": "User ID, e.g. u001"
+          }
+        },
+        "required": [
+          "group_id",
+          "user_id"
+        ]
+      },
+      "llm": {
+        "description": "Add a teacher as a group advisor.",
+        "returns": "object (group + members)"
+      },
+      "zh": {
+        "description": "加一位指導教授到小組，一組可以有很多位教授。\n教授名單存在 group.json 那一組的 faculty (user_id 的 list)，跟組員名單分開。只有老師可以當指導教授，同一位老師不能加兩次。",
+        "params": {
+          "group_id": "哪一組，例如 \"g001\"",
+          "user_id": "要加的老師，例如 \"u010\"；必須是 teacher"
+        },
+        "returns": "更新後的小組 (get_group 的結果)，faculty 裡已經有這位老師",
+        "errors": [
+          {
+            "status": 404,
+            "when": "找不到"
+          },
+          {
+            "status": 400,
+            "when": "不是老師"
+          },
+          {
+            "status": 409,
+            "when": "已經在這組"
+          }
+        ],
+        "steps": [
+          "`with _writing():` 拿鎖，`_require` 找到小組 (404)",
+          "`_require(_load(\"account\"), user_id, \"使用者\")` 找到這個人 (404)；`role != \"teacher\"` 不是老師丟 400",
+          "`if user_id in group[\"faculty\"]`：已經加過丟 409",
+          "`group[\"faculty\"].append(user_id)` 加到 list 最後，存 group.json，回傳最新的小組"
+        ],
+        "notes": [],
+        "expose_reason": "教授從選單選，走網頁"
+      }
+    },
+    {
+      "name": "remove_faculty",
+      "category": "group",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID, e.g. g001"
+          },
+          "user_id": {
+            "type": "string",
+            "description": "User ID, e.g. u001"
+          }
+        },
+        "required": [
+          "group_id",
+          "user_id"
+        ]
+      },
+      "llm": {
+        "description": "Remove a teacher from a group's advisors.",
+        "returns": "object (group + members)"
+      },
+      "zh": {
+        "description": "把一位指導教授從小組移除。\n只改 group.json 的 faculty 名單，老師的帳號還在。",
+        "params": {
+          "group_id": "哪一組，例如 \"g001\"",
+          "user_id": "要移除的老師，例如 \"u010\""
+        },
+        "returns": "更新後的小組 (get_group 的結果)",
+        "errors": [
+          {
+            "status": 404,
+            "when": "小組找不到或老師不在這組"
+          }
+        ],
+        "steps": [
+          "`with _writing():` 拿鎖，`_require` 找到小組 (404)",
+          "`if user_id not in group[\"faculty\"]`：這位老師不在名單就丟 404",
+          "`group[\"faculty\"].remove(user_id)`：list 的 remove 刪掉第一個相同的值",
+          "存 group.json，回傳最新的小組"
+        ],
+        "notes": [],
+        "expose_reason": "走網頁"
+      }
+    },
+    {
+      "name": "delete_group",
+      "category": "group",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID, e.g. g001"
+          }
+        },
+        "required": [
+          "group_id"
+        ]
+      },
+      "llm": {
+        "description": "Delete a group and all its data.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "刪除整個小組和所有相關的資料。\n一組的資料分散在 5 個檔案：小組資料 (group)、組員名單 (group_assignment)、這組的事情 (assignment)、每個人身上綁的事情 ID (user_assignment)、衝突紀錄 (judgement)。全部都要刪，不然會留下指向不存在的小組的資料。最後一個組員離開時，remove_member 也會呼叫它。",
+        "params": {
+          "group_id": "要刪的小組，例如 \"g001\""
+        },
+        "returns": "沒有回傳值 (None)",
+        "errors": [
+          {
+            "status": 404,
+            "when": "找不到小組"
+          }
+        ],
+        "steps": [
+          "`with _writing():` 拿鎖，`_require` 確認小組存在 (404)",
+          "`removed = {a[\"id\"] for a in assignments if a.get(\"group_id\") == group_id}`：用 set 收集這組所有事情的 ID (set 用 in 查比 list 快)",
+          "`for uid in links:` 每個人的事情清單都把 removed 裡的 ID 濾掉",
+          "`members.pop(group_id, None)`：刪掉這組的組員名單",
+          "依序存檔：assignment (濾掉這組的事)、user_assignment、group_assignment、judgement (濾掉這組的衝突)，最後才從 group.json 刪掉這組"
+        ],
+        "notes": [
+          "個人的事 (group_id 是 None) 不會被刪",
+          "相關的提醒沒有一起刪"
+        ],
+        "expose_reason": "刪除整組不能讓一句話觸發"
+      }
+    },
+    {
+      "name": "create_assignment",
+      "category": "assignment",
+      "writes": true,
+      "expose_to_llm": true,
+      "identity_params": [
+        "created_by",
+        "group_id"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "Title"
+          },
+          "created_by": {
+            "type": "string",
+            "description": "User ID, e.g. u001"
+          },
+          "people": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "User IDs related to this item"
+          },
+          "group_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Group ID, or null for a personal item"
+          },
+          "description": {
+            "type": "string",
+            "description": "Details of the item"
+          },
+          "location": {
+            "type": "string",
+            "description": "Place, e.g. Louisa Coffee"
+          },
+          "start": {
+            "type": "string",
+            "description": "Start time, YYYY-MM-DD HH:MM"
+          },
+          "end": {
+            "type": "string",
+            "description": "End time, YYYY-MM-DD HH:MM"
+          },
+          "due": {
+            "type": "string",
+            "description": "Deadline, YYYY-MM-DD"
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "red",
+              "yellow",
+              "green"
+            ],
+            "description": "red = set by faculty, yellow = set by leader, green = set by member"
+          },
+          "status": {
+            "type": "string",
+            "description": "todo / in_progress / pending_review / approved / done"
+          },
+          "kind": {
+            "type": "string",
+            "description": "task / event / busy / meeting"
+          },
+          "repeat": {
+            "type": "object",
+            "description": "Repeat rule, e.g. {\"freq\": \"daily\", \"until\": \"2026-12-13\"}; see schedule.py"
+          },
+          "task_code": {
+            "type": "string",
+            "description": "Task number such as t1"
+          },
+          "priority": {
+            "type": "string",
+            "description": "high / medium / low"
+          },
+          "evidence": {
+            "type": "string",
+            "description": "Sentence the task came from"
+          },
+          "meeting_id": {
+            "type": "string",
+            "description": "Meeting it came from"
+          },
+          "estimated_hours": {
+            "type": "number",
+            "description": "Estimated hours"
+          },
+          "workload_after_hours": {
+            "type": "number",
+            "description": "Owner's weekly load after assigning"
+          },
+          "assignment_reason": {
+            "type": "string",
+            "description": "Why it was assigned"
+          },
+          "unassigned_reason": {
+            "type": "string",
+            "description": "Why it was unassigned"
+          }
+        },
+        "required": [
+          "title",
+          "created_by",
+          "people"
+        ]
+      },
+      "llm": {
+        "description": "Create an item and link it to users.",
+        "returns": "object (assignment)"
+      },
+      "zh": {
+        "description": "新增一件事情 (任務、行程、會議、沒空的時段…)，並綁到每個相關的人身上。\n事情本身只在 assignment.json 存一份；誰跟這件事有關，是在 user_assignment.json 每個人的清單裡加上這件事的 ID (user_id → [事情ID...])。這樣改一件事只要改一個地方，每個人看到的都是同一份。group_id 給 None 代表個人的事，例如「早上家裡有事」。",
+        "params": {
+          "title": "事情名稱，例如 \"寫期末報告第 2 章\"",
+          "created_by": "誰建立的，例如 \"u001\"；之後判斷誰能改這件事用 (建立的人不會自動加進 people)",
+          "people": "跟哪些人有關，user_id 的 list，例如 [\"u001\", \"u003\"]；名字要先由程式換成 ID",
+          "group_id": "屬於哪一組，例如 \"g001\"；None 代表個人的事",
+          "description": "描述",
+          "location": "地點",
+          "start": "開始時間 YYYY-MM-DD HH:MM",
+          "end": "結束時間",
+          "due": "期限 YYYY-MM-DD",
+          "level": "等級：red 教授訂、yellow 組長訂、green 組員訂",
+          "status": "狀態：todo / in_progress / pending_review 待批准 / approved 已批准 / done",
+          "kind": "種類：task 任務 / event 行程 / busy 沒空 / meeting 會議",
+          "repeat": "重複規則 (dict)，例如 {\"freq\": \"daily\", \"until\": \"2026-12-13\"} 是每天、到 12/13；{\"freq\": \"weekly\", \"weekdays\": [0, 2]} 是每週一、三。幾點到幾點用 start、end。格式見 schedule.py",
+          "task_code": "任務編號，例如 \"t7\" (assign_server、progress_server 用來找任務)",
+          "priority": "優先度：high / medium / low",
+          "evidence": "使用者說這件事的原句 (追溯依據用)",
+          "meeting_id": "哪一次會議分配下來的",
+          "estimated_hours": "預估要花幾小時",
+          "workload_after_hours": "指派後負責人每週的預估工作量 (小時)",
+          "assignment_reason": "為什麼指派給他",
+          "unassigned_reason": "為什麼取消指派"
+        },
+        "returns": "新的事情 dict，例如 {\"id\": \"a007\", \"group_id\": \"g001\", \"title\": \"寫期末報告第 2 章\", \"created_by\": \"u001\", \"status\": \"todo\", \"due\": \"2026-12-20\", \"created_at\": \"...\", \"updated_at\": \"...\"}",
+        "errors": [
+          {
+            "status": 400,
+            "when": "不認得的欄位"
+          },
+          {
+            "status": 404,
+            "when": "人或小組找不到"
+          }
+        ],
+        "steps": [
+          "`unknown = set(fields) - ASSIGNMENT_FIELDS`：**fields 收到的欄位扣掉允許的欄位，剩下的就是打錯或不認得的 → 丟 400；在拿鎖之前先擋",
+          "`with _writing():` 拿鎖；`for uid in [created_by, *people]`：建立的人和每個相關的人都用 _require 確認存在 (404)",
+          "`if group_id is not None`：有給小組才檢查小組存在",
+          "組出 record：`_next_id` 產生 ID (a001…)，status 預設 \"todo\"，`**fields` 把其他欄位展開放進去 (fields 裡有 status 會蓋掉預設值)，記下 created_at、updated_at",
+          "`assignments.append(record)` 加進事情清單",
+          "`for uid in dict.fromkeys(people)`：dict.fromkeys 去掉重複的人又保持順序；`links.setdefault(uid, []).append(record[\"id\"])` 把事情 ID 加到每個人身上",
+          "存 assignment 和 user_assignment 兩個檔案，回傳新的事情"
+        ],
+        "notes": [
+          "建立的人不會自動加進 people",
+          "people 裡的名字要先由程式換成 ID，再交給這個 API",
+          "後面 task_code、priority、evidence… 這幾個是 assign_server、progress_server 原本任務就有的欄位，透過 state_store 存進來"
+        ],
+        "expose_reason": "排行程、登記沒空、交代任務都用它；寫入前要使用者確認"
+      }
+    },
+    {
+      "name": "get_assignment",
+      "category": "assignment",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "assignment_id": {
+            "type": "string",
+            "description": "Assignment ID, e.g. a001"
+          }
+        },
+        "required": [
+          "assignment_id"
+        ]
+      },
+      "llm": {
+        "description": "Get an item by ID.",
+        "returns": "object | null"
+      },
+      "zh": {
+        "description": "用 ID 找一件事情，找不到回傳 None。\n只讀不寫，不用拿鎖。",
+        "params": {
+          "assignment_id": "事情 ID，例如 \"a007\""
+        },
+        "returns": "事情 dict，例如 {\"id\": \"a007\", \"title\": \"...\", \"status\": \"todo\", ...}；找不到回傳 None",
+        "errors": [],
+        "steps": [
+          "`_load(\"assignment\")` 讀出所有事情",
+          "`_find(..., assignment_id)` 找 id 相同的那筆"
+        ],
+        "notes": [],
+        "expose_reason": "唯讀"
+      }
+    },
+    {
+      "name": "people_of",
+      "category": "assignment",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "assignment_id": {
+            "type": "string",
+            "description": "Assignment ID, e.g. a001"
+          }
+        },
+        "required": [
+          "assignment_id"
+        ]
+      },
+      "llm": {
+        "description": "List the users linked to an item.",
+        "returns": "array of user ID"
+      },
+      "zh": {
+        "description": "查一件事跟哪些人有關。\nuser_assignment.json 是用「人 → 事情」的方向存的，沒有「事情 → 人」的表，所以要反過來把每個人的清單都看一遍 (反查)。",
+        "params": {
+          "assignment_id": "事情 ID，例如 \"a007\""
+        },
+        "returns": "user_id 的 list，例如 [\"u001\", \"u003\"]；沒有人綁這件事回傳空 list",
+        "errors": [],
+        "steps": [
+          "`_load(\"user_assignment\").items()`：拿到每一組 (user_id, 事情ID清單)",
+          "`if assignment_id in ids`：清單裡有這件事，就把這個 user_id 收進結果"
+        ],
+        "notes": [
+          "人很多時會比較慢，因為每個人都要看一次；目前資料量小沒問題"
+        ],
+        "expose_reason": "唯讀"
+      }
+    },
+    {
+      "name": "update_assignment",
+      "category": "assignment",
+      "writes": true,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "assignment_id": {
+            "type": "string",
+            "description": "Assignment ID, e.g. a001"
+          },
+          "description": {
+            "type": "string",
+            "description": "Details of the item"
+          },
+          "location": {
+            "type": "string",
+            "description": "Place, e.g. Louisa Coffee"
+          },
+          "start": {
+            "type": "string",
+            "description": "Start time, YYYY-MM-DD HH:MM"
+          },
+          "end": {
+            "type": "string",
+            "description": "End time, YYYY-MM-DD HH:MM"
+          },
+          "due": {
+            "type": "string",
+            "description": "Deadline, YYYY-MM-DD"
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "red",
+              "yellow",
+              "green"
+            ],
+            "description": "red = set by faculty, yellow = set by leader, green = set by member"
+          },
+          "status": {
+            "type": "string",
+            "description": "todo / in_progress / pending_review / approved / done"
+          },
+          "kind": {
+            "type": "string",
+            "description": "task / event / busy / meeting"
+          },
+          "repeat": {
+            "type": "object",
+            "description": "Repeat rule, e.g. {\"freq\": \"daily\", \"until\": \"2026-12-13\"}; see schedule.py"
+          },
+          "task_code": {
+            "type": "string",
+            "description": "Task number such as t1"
+          },
+          "priority": {
+            "type": "string",
+            "description": "high / medium / low"
+          },
+          "evidence": {
+            "type": "string",
+            "description": "Sentence the task came from"
+          },
+          "meeting_id": {
+            "type": "string",
+            "description": "Meeting it came from"
+          },
+          "estimated_hours": {
+            "type": "number",
+            "description": "Estimated hours"
+          },
+          "workload_after_hours": {
+            "type": "number",
+            "description": "Owner's weekly load after assigning"
+          },
+          "assignment_reason": {
+            "type": "string",
+            "description": "Why it was assigned"
+          },
+          "unassigned_reason": {
+            "type": "string",
+            "description": "Why it was unassigned"
+          }
+        },
+        "required": [
+          "assignment_id"
+        ]
+      },
+      "llm": {
+        "description": "Update an item's fields.",
+        "returns": "object (assignment)"
+      },
+      "zh": {
+        "description": "修改一件事情的欄位，例如改時間、改地點、改成待批准。\n只給想改的欄位就好，例如 update_assignment(\"a007\", status=\"pending_review\")；每次修改都會自動更新 updated_at。誰能改哪件事 (例如紅色等級只有教授能改) 不在這裡判斷，由 account.py 決定。",
+        "params": {
+          "assignment_id": "要改的事情，例如 \"a007\"",
+          "description": "描述",
+          "location": "地點",
+          "start": "開始時間 YYYY-MM-DD HH:MM",
+          "end": "結束時間",
+          "due": "期限 YYYY-MM-DD",
+          "level": "等級：red 教授訂、yellow 組長訂、green 組員訂",
+          "status": "狀態：todo / in_progress / pending_review 待批准 / approved 已批准 / done",
+          "kind": "種類：task 任務 / event 行程 / busy 沒空 / meeting 會議",
+          "repeat": "重複規則 (dict)，例如 {\"freq\": \"daily\", \"until\": \"2026-12-13\"} 是每天、到 12/13；{\"freq\": \"weekly\", \"weekdays\": [0, 2]} 是每週一、三。幾點到幾點用 start、end。格式見 schedule.py",
+          "task_code": "任務編號，例如 \"t7\" (assign_server、progress_server 用來找任務)",
+          "priority": "優先度：high / medium / low",
+          "evidence": "使用者說這件事的原句 (追溯依據用)",
+          "meeting_id": "哪一次會議分配下來的",
+          "estimated_hours": "預估要花幾小時",
+          "workload_after_hours": "指派後負責人每週的預估工作量 (小時)",
+          "assignment_reason": "為什麼指派給他",
+          "unassigned_reason": "為什麼取消指派"
+        },
+        "returns": "改好的事情 dict (updated_at 是現在)",
+        "errors": [
+          {
+            "status": 400,
+            "when": "不認得的欄位"
+          },
+          {
+            "status": 404,
+            "when": "找不到"
+          }
+        ],
+        "steps": [
+          "`unknown = set(fields) - ASSIGNMENT_FIELDS`：有不認得的欄位就丟 400 (例如把 status 打成 stauts)",
+          "`with _writing():` 拿鎖；`_require(assignments, assignment_id, \"事情\")` 找到這件事 (404)",
+          "`record.update(fields, updated_at=_now())`：dict.update 可以同時吃一個 dict 和關鍵字參數，一次更新欄位和修改時間",
+          "`_save(\"assignment\", assignments)` 存檔，回傳改好的事情"
+        ],
+        "notes": [
+          "改成 approved (批准) 不要給 LLM，走網頁按鈕",
+          "紅黃綠等級誰能改由 account.py 判斷",
+          "後面 task_code、priority、evidence… 這幾個是 assign_server、progress_server 原本任務就有的欄位，透過 state_store 存進來"
+        ],
+        "expose_reason": "報備做了什麼 (改成待批准) 可以；批准不行"
+      }
+    },
+    {
+      "name": "set_people",
+      "category": "assignment",
+      "writes": true,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "assignment_id": {
+            "type": "string",
+            "description": "Assignment ID, e.g. a001"
+          },
+          "people": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "User IDs"
+          }
+        },
+        "required": [
+          "assignment_id",
+          "people"
+        ]
+      },
+      "llm": {
+        "description": "Replace the users linked to an item.",
+        "returns": "array of user ID"
+      },
+      "zh": {
+        "description": "重新設定一件事跟哪些人有關 (整個名單換掉)。\n例如任務改派給別人時用。做法是先把這件事的 ID 從所有人身上拿掉，再加到新名單的每個人身上，所以不用管原本是誰。",
+        "params": {
+          "assignment_id": "哪件事，例如 \"a007\"",
+          "people": "新的名單，user_id 的 list，例如 [\"u003\", \"u004\"]；給空 list 就是沒有人"
+        },
+        "returns": "設定後實際綁到的人 (用 people_of 反查)，例如 [\"u003\", \"u004\"]",
+        "errors": [
+          {
+            "status": 404,
+            "when": "事情或人找不到"
+          }
+        ],
+        "steps": [
+          "`with _writing():` 拿鎖；`_require` 確認這件事存在 (404)，`for uid in people` 每個人也要存在 (404)",
+          "`for uid in links:` 先從每個人的清單把這個事情 ID 濾掉",
+          "`for uid in dict.fromkeys(people)`：再加到新名單每個人身上 (dict.fromkeys 去掉重複)",
+          "存 user_assignment，`return people_of(assignment_id)` 反查一次當作確認"
+        ],
+        "notes": [],
+        "expose_reason": "改參加的人；寫入前要確認"
+      }
+    },
+    {
+      "name": "delete_assignment",
+      "category": "assignment",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "assignment_id": {
+            "type": "string",
+            "description": "Assignment ID, e.g. a001"
+          }
+        },
+        "required": [
+          "assignment_id"
+        ]
+      },
+      "llm": {
+        "description": "Delete an item and its links.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "刪掉一件事，所有人身上的綁定一起刪。\n只刪事情本身的話，user_assignment 裡還會留著這個 ID，之後查某人的事情就會對不到資料，所以兩邊要一起刪。",
+        "params": {
+          "assignment_id": "要刪的事情，例如 \"a007\""
+        },
+        "returns": "沒有回傳值 (None)",
+        "errors": [
+          {
+            "status": 404,
+            "when": "找不到"
+          }
+        ],
+        "steps": [
+          "`with _writing():` 拿鎖，`_require` 確認存在 (404)",
+          "`for uid in links:` 每個人的清單都把這個 ID 濾掉",
+          "存 assignment (用 list comprehension 濾掉這件事) 和 user_assignment"
+        ],
+        "notes": [],
+        "expose_reason": "刪除走網頁，紅黃綠等級決定誰能刪"
+      }
+    },
+    {
+      "name": "assignments_of_user",
+      "category": "assignment",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [
+        "user_id"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "description": "User ID, e.g. u001"
+          }
+        },
+        "required": [
+          "user_id"
+        ]
+      },
+      "llm": {
+        "description": "List a user's items.",
+        "returns": "array of assignment"
+      },
+      "zh": {
+        "description": "拿一個人所有的事情 (小組的和個人的都有)。\n先從 user_assignment.json 拿到他身上綁的事情 ID，再去 assignment.json 把這些事情找出來。行事曆、my_view 都用它。",
+        "params": {
+          "user_id": "使用者 ID，例如 \"u003\""
+        },
+        "returns": "事情 dict 的 list，例如 [{\"id\": \"a007\", \"title\": \"...\", \"group_id\": \"g001\", ...}, {\"id\": \"a009\", \"title\": \"早上家裡有事\", \"group_id\": null, ...}]",
+        "errors": [],
+        "steps": [
+          "`ids = set(_load(\"user_assignment\").get(user_id, []))`：拿他的事情 ID 轉成 set，下一步用 in 查比較快",
+          "`[a for a in _load(\"assignment\") if a[\"id\"] in ids]`：從所有事情裡挑出 ID 在 set 裡的"
+        ],
+        "notes": [],
+        "expose_reason": "「我總共有多少事」；user_id 由程式填"
+      }
+    },
+    {
+      "name": "assignments_of_group",
+      "category": "assignment",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [
+        "group_id"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID, e.g. g001"
+          },
+          "include_personal": {
+            "type": "boolean",
+            "description": "Also include members' personal items"
+          }
+        },
+        "required": [
+          "group_id"
+        ]
+      },
+      "llm": {
+        "description": "List a group's items, optionally with members' personal items.",
+        "returns": "array of assignment"
+      },
+      "zh": {
+        "description": "拿一個小組的事情；include_personal=True 時，連每個組員的個人事情也一起拿。\n要找大家什麼時候有空 (排會議、檢查時間衝突) 時，光看小組的事不夠，還要知道每個人自己的行程，例如「早上家裡有事」，所以要把組員個人的事也載入。group_view 預設會這樣做。",
+        "params": {
+          "group_id": "小組 ID，例如 \"g001\"",
+          "include_personal": "要不要也拿組員個人的事 (group_id 是 None 的)；True / False，預設 False"
+        },
+        "returns": "事情 dict 的 list：先是這組的事，再接組員個人的事；不會重複",
+        "errors": [],
+        "steps": [
+          "`result = [a for a in _load(\"assignment\") if a.get(\"group_id\") == group_id]`：先挑出屬於這組的事",
+          "`if include_personal:` 才繼續；`seen = {a[\"id\"] for a in result}` 記住已經放進去的 ID",
+          "`for uid in group_members(group_id):` 每個組員用 `assignments_of_user(uid)` 拿他的事情",
+          "`if a[\"id\"] not in seen and a.get(\"group_id\") is None`：只要個人的事、而且還沒放過的，加進 result 並記到 seen"
+        ],
+        "notes": [
+          "組員個人的事會帶完整內容，畫面上要先經過 account.visible_assignments (只顯示「沒空」)"
+        ],
+        "expose_reason": "看小組行程、找空閒時間"
+      }
+    },
+    {
+      "name": "add_judgement",
+      "category": "judgement",
+      "writes": true,
+      "expose_to_llm": true,
+      "identity_params": [
+        "group_id",
+        "submitter"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID, e.g. g001"
+          },
+          "submitter": {
+            "type": "string",
+            "description": "User ID, e.g. u001"
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "User IDs the complaint is about"
+          },
+          "topic": {
+            "type": "string",
+            "description": "Short topic"
+          },
+          "severity": {
+            "type": "string",
+            "description": "low / medium / high"
+          },
+          "anonymous": {
+            "type": "boolean",
+            "description": "Hide the submitter from other members"
+          }
+        },
+        "required": [
+          "group_id"
+        ]
+      },
+      "llm": {
+        "description": "Save a conflict or complaint record.",
+        "returns": "object (judgement, status open)"
+      },
+      "zh": {
+        "description": "存一筆衝突或抱怨紀錄。\n除了 group_id，內容欄位 (誰提的、針對誰、主題、嚴重程度、是否匿名) 由 judgement_server 決定，這裡用 **fields 全部照收，不檢查欄位名稱。新紀錄的狀態一律是 open (還沒處理)，之後用 update_judgement 改。",
+        "params": {
+          "group_id": "哪一組，例如 \"g001\"",
+          "submitter": "誰提的，例如 \"u003\"",
+          "targets": "針對誰，user_id 的 list，例如 [\"u004\"]",
+          "topic": "主題，例如 \"不回訊息\"",
+          "severity": "嚴重程度，例如 \"low\" / \"medium\" / \"high\"",
+          "anonymous": "是否匿名，True / False"
+        },
+        "returns": "新的紀錄，例如 {\"id\": \"j002\", \"group_id\": \"g001\", \"status\": \"open\", \"submitter\": \"u003\", \"topic\": \"...\", \"created_at\": \"...\"}",
+        "errors": [
+          {
+            "status": 404,
+            "when": "小組找不到"
+          }
+        ],
+        "steps": [
+          "`with _writing():` 拿鎖，`_require(_load(\"group\"), group_id, \"小組\")` 確認小組存在 (404)",
+          "組出 record：`_next_id` 產生 ID (j001…)，status 設 \"open\"，`**fields` 展開其他欄位，記下 created_at",
+          "`records.append(record)`，存 judgement.json，回傳"
+        ],
+        "notes": [
+          "匿名時 submitter 還是有存，畫面不能顯示"
+        ],
+        "expose_reason": "抱怨走聊天；先經過執行後檢查 (單方說法)"
+      }
+    },
+    {
+      "name": "list_judgements",
+      "category": "judgement",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID, e.g. g001"
+          },
+          "status": {
+            "type": "string",
+            "description": "open / escalated / resolved"
+          }
+        },
+        "required": []
+      },
+      "llm": {
+        "description": "List conflict records by group or status.",
+        "returns": "array of judgement"
+      },
+      "zh": {
+        "description": "查衝突紀錄，可以只看某一組、某個狀態。\n例如教授頁面要列出某組還沒處理的衝突：list_judgements(\"g001\", \"open\")。兩個都不給就列全部。",
+        "params": {
+          "group_id": "只列這組，例如 \"g001\"；不給就不限",
+          "status": "只列這個狀態，例如 \"open\"；不給就不限"
+        },
+        "returns": "紀錄 dict 的 list；沒有符合的回傳空 list",
+        "errors": [],
+        "steps": [
+          "`_load(\"judgement\")` 讀出所有紀錄",
+          "list comprehension 兩個條件都要成立：`group_id is None` (沒指定就不限) 或 group_id 相同，而且 `status is None` 或 status 相同"
+        ],
+        "notes": [],
+        "expose_reason": "含提出人 (匿名也有存)，只給教授、組長的網頁看"
+      }
+    },
+    {
+      "name": "update_judgement",
+      "category": "judgement",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "judgement_id": {
+            "type": "string",
+            "description": "Judgement ID, e.g. j001"
+          },
+          "status": {
+            "type": "string",
+            "description": "New status"
+          }
+        },
+        "required": [
+          "judgement_id"
+        ]
+      },
+      "llm": {
+        "description": "Update a conflict record.",
+        "returns": "object (judgement)"
+      },
+      "zh": {
+        "description": "修改一筆衝突紀錄，例如改成「已通知教授」「已處理」。\n用 **fields 接收要改的欄位；id 不能改 (會被自動拿掉)，每次修改都會記下 updated_at。",
+        "params": {
+          "judgement_id": "要改的紀錄，例如 \"j002\"",
+          "status": "新的狀態，例如 \"notified\" / \"resolved\" (其他欄位也可以一起改)"
+        },
+        "returns": "改好的紀錄 dict",
+        "errors": [
+          {
+            "status": 404,
+            "when": "找不到"
+          }
+        ],
+        "steps": [
+          "`fields.pop(\"id\", None)`：如果有人想改 id，直接拿掉 (給預設值，沒有也不會出錯)",
+          "`with _writing():` 拿鎖，`_require` 找到這筆 (404)",
+          "`record.update(fields, updated_at=_now())` 更新欄位和修改時間",
+          "存 judgement.json，回傳"
+        ],
+        "notes": [],
+        "expose_reason": "處理結果由教授、組長在網頁決定"
+      }
+    },
+    {
+      "name": "add_notification",
+      "category": "notification",
+      "writes": true,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "to_user": {
+            "type": "string",
+            "description": "User ID, e.g. u001"
+          },
+          "type_": {
+            "type": "string",
+            "description": "nudge / mediate / approval / announcement"
+          },
+          "message": {
+            "type": "string",
+            "description": "Message"
+          }
+        },
+        "required": [
+          "to_user",
+          "type_",
+          "message"
+        ]
+      },
+      "llm": {
+        "description": "Save a notification for a user.",
+        "returns": "object (notification, read false)"
+      },
+      "zh": {
+        "description": "存一則提醒，等對方上線時顯示。\n例如組長催進度、系統通知要調解衝突：對方不一定在線上，所以先存在 notification.json，等他登入時用 unread_notifications 拿出來顯示。新提醒的 read 一律是 False。",
+        "params": {
+          "to_user": "要給誰，例如 \"u003\"",
+          "type_": "提醒種類，例如 \"nudge\" (催促)、\"mediation\" (調解)；type 是 Python 內建的名稱，所以參數名稱後面多一個底線",
+          "message": "提醒內容，例如 \"報告第 2 章明天要交\""
+        },
+        "returns": "新的提醒，例如 {\"id\": \"n004\", \"to\": \"u003\", \"type\": \"nudge\", \"message\": \"...\", \"read\": false, \"created_at\": \"...\"}",
+        "errors": [
+          {
+            "status": 404,
+            "when": "找不到使用者"
+          }
+        ],
+        "steps": [
+          "`with _writing():` 拿鎖，`_require(_load(\"account\"), to_user, \"使用者\")` 確認收件人存在 (404)",
+          "組出 record：`_next_id` 產生 ID (n001…)，存的時候欄位叫 to、type，`**extra` 可以多帶其他資料 (例如是哪件事)，read 設 False",
+          "`records.append(record)`，存 notification.json，回傳"
+        ],
+        "notes": [
+          "催促別人要先經過 reminder_server 的規則 (是不是組長、對方進度正不正常)"
+        ],
+        "expose_reason": "催促組員用；要先經過規則"
+      }
+    },
+    {
+      "name": "unread_notifications",
+      "category": "notification",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [
+        "user_id"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "description": "User ID, e.g. u001"
+          }
+        },
+        "required": [
+          "user_id"
+        ]
+      },
+      "llm": {
+        "description": "List a user's unread notifications.",
+        "returns": "array of notification"
+      },
+      "zh": {
+        "description": "拿這個人還沒看過的提醒，登入時顯示。\n只挑「給他的」而且 read 是 False 的；看完之後網頁呼叫 mark_read 標記。",
+        "params": {
+          "user_id": "使用者 ID，例如 \"u003\""
+        },
+        "returns": "提醒 dict 的 list，例如 [{\"id\": \"n004\", \"type\": \"nudge\", \"message\": \"...\", \"read\": false, ...}]；沒有回傳空 list",
+        "errors": [],
+        "steps": [
+          "`_load(\"notification\")` 讀出所有提醒",
+          "`n.get(\"to\") == user_id and not n.get(\"read\")`：給他的、還沒讀的才留下"
+        ],
+        "notes": [],
+        "expose_reason": "唯讀"
+      }
+    },
+    {
+      "name": "mark_read",
+      "category": "notification",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [
+        "user_id"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "notification_id": {
+            "type": "string",
+            "description": "Notification ID, e.g. n001"
+          },
+          "user_id": {
+            "type": "string",
+            "description": "User ID, e.g. u001"
+          }
+        },
+        "required": [
+          "notification_id",
+          "user_id"
+        ]
+      },
+      "llm": {
+        "description": "Mark a notification as read.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "把一則提醒標記成已讀，只能標自己的。\n要傳 user_id 是為了檢查：這則提醒的收件人 (to) 必須是他本人，不能幫別人標記。",
+        "params": {
+          "notification_id": "要標記的提醒，例如 \"n004\"",
+          "user_id": "誰在標記 (登入的人)，例如 \"u003\""
+        },
+        "returns": "沒有回傳值 (None)",
+        "errors": [
+          {
+            "status": 404,
+            "when": "找不到"
+          },
+          {
+            "status": 403,
+            "when": "不是自己的提醒"
+          }
+        ],
+        "steps": [
+          "`with _writing():` 拿鎖，`_require` 找到這則提醒 (404)",
+          "`if record.get(\"to\") != user_id`：不是給他的就丟 403 (沒有權限)",
+          "`record[\"read\"] = True`，存 notification.json"
+        ],
+        "notes": [],
+        "expose_reason": "網頁按鈕"
+      }
+    },
+    {
+      "name": "log_usage",
+      "category": "usage",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [
+        "user_id",
+        "group_id"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "description": "User ID, e.g. u001"
+          },
+          "tool": {
+            "type": "string",
+            "description": "Tool name"
+          },
+          "status": {
+            "type": "string",
+            "description": "ok / error / ..."
+          },
+          "duration_ms": {
+            "type": "integer",
+            "description": "Milliseconds"
+          },
+          "group_id": {
+            "type": "string",
+            "description": "Group ID, e.g. g001"
+          }
+        },
+        "required": [
+          "user_id",
+          "tool",
+          "status"
+        ]
+      },
+      "llm": {
+        "description": "Append a usage log record.",
+        "returns": "object (usage record)"
+      },
+      "zh": {
+        "description": "記一筆使用紀錄：誰、在什麼時候、用了哪個工具、結果如何。\n存在 usage_log.jsonl，一行一筆 JSON，只會往後加，不用每次重寫整個檔案，所以紀錄再多也很快。為了隱私，不存使用者打的原話。之後用 query_usage 查「誰用了什麼」。",
+        "params": {
+          "user_id": "誰用的，例如 \"u003\"",
+          "tool": "用了哪個工具，例如 \"find_free_time\"",
+          "status": "結果，例如 \"ok\" / \"error\"",
+          "duration_ms": "花了幾毫秒，例如 1250；可以不給",
+          "group_id": "在哪一組用的，例如 \"g001\"；可以不給"
+        },
+        "returns": "這筆紀錄，例如 {\"time\": \"2026-12-07T22:10:05\", \"user_id\": \"u003\", \"group_id\": \"g001\", \"tool\": \"find_free_time\", \"status\": \"ok\", \"duration_ms\": 1250}",
+        "errors": [],
+        "steps": [
+          "先組好 record：`datetime.now().isoformat(timespec=\"seconds\")` 產生 ISO 格式時間 (例如 2026-12-07T22:10:05)，這種格式可以直接用字串比大小",
+          "`with _writing():` 拿鎖，確定資料夾存在",
+          "`path.open(\"a\", ...)`：用 \"a\" (append) 模式開檔，寫入的內容接在最後面，原本的紀錄不用動",
+          "`json.dumps(record) + \"\\n\"`：一筆紀錄寫成一行"
+        ],
+        "notes": [
+          "不經過快取，也不用 _save，因為只是往後加一行"
+        ],
+        "expose_reason": "由 chat_service 自動記，不讓 LLM 記"
+      }
+    },
+    {
+      "name": "query_usage",
+      "category": "usage",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "description": "User ID, e.g. u001"
+          },
+          "tool": {
+            "type": "string",
+            "description": "Tool name"
+          },
+          "since": {
+            "type": "string",
+            "description": "Start date, e.g. 2026-12-01"
+          }
+        },
+        "required": []
+      },
+      "llm": {
+        "description": "Query the usage log.",
+        "returns": "array of usage record"
+      },
+      "zh": {
+        "description": "查使用紀錄，可以依人、工具、日期篩選。\n例如「u003 這個月用了哪些工具」：query_usage(\"u003\", since=\"2026-12-01\")。條件都不給就列全部。",
+        "params": {
+          "user_id": "只看這個人，例如 \"u003\"",
+          "tool": "只看這個工具，例如 \"find_free_time\"",
+          "since": "只看這個時間之後的，例如 \"2026-12-01\""
+        },
+        "returns": "紀錄 dict 的 list (格式跟 log_usage 回傳的一樣)",
+        "errors": [],
+        "steps": [
+          "檔案不存在 (還沒有任何紀錄) → 回傳空 list",
+          "`read_text().splitlines()` 一行一行讀，空行跳過",
+          "`json.loads(line)` 轉成 dict；壞掉的那行 (JSONDecodeError) 跳過，不影響其他紀錄",
+          "三個條件都要成立才收 (沒指定的條件不限)；`r.get(\"time\", \"\") >= since` 直接比字串，因為 ISO 時間的字串順序就是時間順序"
+        ],
+        "notes": [],
+        "expose_reason": "只有管理員、教授可以查"
+      }
+    },
+    {
+      "name": "my_view",
+      "category": "view",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [
+        "user_id"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "description": "User ID, e.g. u001"
+          }
+        },
+        "required": [
+          "user_id"
+        ]
+      },
+      "llm": {
+        "description": "Get a user's profile, groups and items (cached).",
+        "returns": "{user, groups, assignments}"
+      },
+      "zh": {
+        "description": "登入後首頁要的資料：自己的資料、參加的小組、自己的事情，有快取。\n這三樣要讀 5 個檔案，每次重新整理都重算很浪費，所以整包放進快取，key 是 (\"my_view\", user_id)。那 5 個檔案任何一個被改過 (修改時間變了)，下次就會重新整理，不會拿到舊資料。回傳的使用者資料會拿掉 password_hash。",
+        "params": {
+          "user_id": "使用者 ID，例如 \"u001\""
+        },
+        "returns": "{\"user\": 使用者 (不含 password_hash), \"groups\": [小組 (含 members)...], \"assignments\": [事情...]}",
+        "errors": [
+          {
+            "status": 404,
+            "when": "找不到使用者"
+          }
+        ],
+        "steps": [
+          "裡面定義一個 `load()` 函式真的去拿資料：`get_user` 找人 (找不到丟 404)、dict comprehension 拿掉 password_hash、`groups_of_user` 拿小組、`assignments_of_user` 拿事情",
+          "`_cached((\"my_view\", user_id), VIEW_SOURCES, load)`：先查快取；VIEW_SOURCES 是用到的 5 個檔案，修改時間都沒變 → 命中，直接回傳複本，不用呼叫 load",
+          "沒命中才呼叫 `load()`，結果存進快取 (超過上限會丟掉最久沒用的)"
+        ],
+        "notes": [],
+        "expose_reason": "「我這禮拜有哪些事」可以用"
+      }
+    },
+    {
+      "name": "group_view",
+      "category": "view",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [
+        "group_id"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID, e.g. g001"
+          },
+          "include_personal": {
+            "type": "boolean",
+            "description": "Include members' personal items (default true)"
+          }
+        },
+        "required": [
+          "group_id"
+        ]
+      },
+      "llm": {
+        "description": "Get a group with its members and items (cached).",
+        "returns": "{group, assignments}"
+      },
+      "zh": {
+        "description": "小組頁面要的資料：小組 (含組員) 和這組的事情，預設連組員個人的事也一起拿，有快取。\n小組頁面要顯示大家什麼時候有空，所以預設 include_personal=True。快取的 key 是 (\"group_view\", group_id, include_personal)，含不含個人的事分開存。",
+        "params": {
+          "group_id": "小組 ID，例如 \"g001\"",
+          "include_personal": "要不要含組員個人的事；預設 True"
+        },
+        "returns": "{\"group\": 小組 (含 members), \"assignments\": [這組的事, 組員個人的事...]}",
+        "errors": [
+          {
+            "status": 404,
+            "when": "找不到小組"
+          }
+        ],
+        "steps": [
+          "裡面的 `load()`：`get_group` 拿小組 (找不到丟 404)，`assignments_of_group(group_id, include_personal)` 拿事情",
+          "`_cached((\"group_view\", group_id, include_personal), VIEW_SOURCES, load)`：先查快取，5 個檔案都沒被改過就命中"
+        ],
+        "notes": [],
+        "expose_reason": "看小組行程"
+      }
+    },
+    {
+      "name": "preload",
+      "category": "view",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "description": "User ID, e.g. u001"
+          }
+        },
+        "required": [
+          "user_id"
+        ]
+      },
+      "llm": {
+        "description": "Load a user's data into the cache at login.",
+        "returns": "{user, groups, assignments}"
+      },
+      "zh": {
+        "description": "登入時呼叫一次，先把自己和每個小組的資料載進快取。\n登入後使用者幾乎一定會看首頁和自己的小組，先載好，之後點進去就會命中快取，比較快。",
+        "params": {
+          "user_id": "剛登入的人，例如 \"u001\""
+        },
+        "returns": "跟 my_view 一樣：{user, groups, assignments}",
+        "errors": [],
+        "steps": [
+          "`view = my_view(user_id)`：載入自己的資料 (順便放進快取)",
+          "`for g in view[\"groups\"]: group_view(g[\"id\"])`：每個參加的小組都呼叫一次 group_view，結果不用，只是為了放進快取",
+          "回傳 view，網頁可以直接拿來顯示首頁"
+        ],
+        "notes": [],
+        "expose_reason": "登入時程式自動呼叫"
+      }
+    },
+    {
+      "name": "cache_stats",
+      "category": "cache",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Get cache statistics.",
+        "returns": "{entries, max_entries, evicted, file: {hit, miss, hit_rate}, view: {...}}"
+      },
+      "zh": {
+        "description": "看快取的統計：目前幾筆、上限、丟掉幾筆，以及命中率。\n報告或簡報時用來證明快取有效。分兩類算：file 是讀單一檔案 (_load)，view 是 my_view、group_view 這種整包的資料。",
+        "params": {},
+        "returns": "例如 {\"entries\": 12, \"max_entries\": 200, \"evicted\": 0, \"file\": {\"hit\": 40, \"miss\": 7, \"hit_rate\": 0.85}, \"view\": {\"hit\": 5, \"miss\": 2, \"hit_rate\": 0.71}}",
+        "errors": [],
+        "steps": [
+          "`len(_cache)` 目前幾筆、`CACHE_MAX_ENTRIES` 上限、`_evicted[\"count\"]` 因為滿了丟掉幾筆",
+          "file、view 各自算 `hit / (hit + miss)`，round 到小數兩位；還沒有任何讀取時命中率是 0.0，避免除以 0"
+        ],
+        "notes": [],
+        "expose_reason": "管理員看"
+      }
+    },
+    {
+      "name": "clear_cache",
+      "category": "cache",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Clear the cache and its statistics.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "清空快取和所有統計數字。\n換資料夾 (set_data_dir) 或測試前用，確保接下來的讀取都重新讀檔。",
+        "params": {},
+        "returns": "沒有回傳值 (None)",
+        "errors": [],
+        "steps": [
+          "`with _cache_lock:` 鎖住快取，避免其他執行緒同時在改",
+          "`_cache.clear()` 清空，命中、沒命中次數和丟掉的筆數都歸零"
+        ],
+        "notes": [],
+        "expose_reason": "測試、管理員用"
+      }
+    },
+    {
+      "name": "find_groups",
+      "category": "group",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Text in the group name"
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "llm": {
+        "description": "Groups whose name contains the text.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "組名包含這段文字的小組 (不分大小寫，管理員查組用)。",
+        "params": {
+          "name": "組名裡的文字"
+        },
+        "returns": "小組清單",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "notifications_of",
+      "category": "notification",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "description": "User ID"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Max items"
+          }
+        },
+        "required": [
+          "user_id"
+        ]
+      },
+      "llm": {
+        "description": "All notifications of a user, newest first.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "這個人的全部提醒 (含已讀)，新的在前面。",
+        "params": {
+          "user_id": "使用者 ID",
+          "limit": "最多幾筆"
+        },
+        "returns": "提醒清單",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "add_announcement",
+      "category": "announcement",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          },
+          "author": {
+            "type": "string",
+            "description": "Author user ID"
+          },
+          "author_role": {
+            "type": "string",
+            "description": "leader, member, faculty or admin"
+          },
+          "text": {
+            "type": "string",
+            "description": "Announcement text"
+          }
+        },
+        "required": [
+          "group_id",
+          "author",
+          "author_role",
+          "text"
+        ]
+      },
+      "llm": {
+        "description": "Save an announcement with the author's role.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "存一則公告，連同發的人當時的身分 (分顏色、篩選用)。",
+        "params": {
+          "group_id": "小組 ID",
+          "author": "發的人 (user_id)",
+          "author_role": "發的人當時的身分",
+          "text": "公告內容"
+        },
+        "returns": "公告",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "get_announcement",
+      "category": "announcement",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "announcement_id": {
+            "type": "string",
+            "description": "Announcement ID"
+          }
+        },
+        "required": [
+          "announcement_id"
+        ]
+      },
+      "llm": {
+        "description": "One announcement by ID.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "用 ID 拿一則公告。",
+        "params": {
+          "announcement_id": "公告 ID"
+        },
+        "returns": "公告或 None",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "list_announcements",
+      "category": "announcement",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          },
+          "role": {
+            "type": "string",
+            "description": "Role to filter, or None"
+          },
+          "since": {
+            "type": "string",
+            "description": "From date YYYY-MM-DD"
+          },
+          "until": {
+            "type": "string",
+            "description": "To date YYYY-MM-DD"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Max items"
+          }
+        },
+        "required": [
+          "group_id"
+        ]
+      },
+      "llm": {
+        "description": "Announcements of a group, filter by role and dates.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "這組的公告，新的在前面；可以篩選身分、日期範圍。",
+        "params": {
+          "group_id": "小組 ID",
+          "role": "只看哪個身分發的 (None 全部)",
+          "since": "從哪天 (含)",
+          "until": "到哪天 (含)",
+          "limit": "最多幾筆"
+        },
+        "returns": "公告清單",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "delete_announcement",
+      "category": "announcement",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "announcement_id": {
+            "type": "string",
+            "description": "Announcement ID"
+          }
+        },
+        "required": [
+          "announcement_id"
+        ]
+      },
+      "llm": {
+        "description": "Delete an announcement.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "刪掉一則公告 (權限在 account.delete_announcement)。",
+        "params": {
+          "announcement_id": "公告 ID"
+        },
+        "returns": "沒有回傳值",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "get_setting",
+      "category": "setting",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Setting name, e.g. api_qa_open"
+          },
+          "default": {
+            "type": "string",
+            "description": "Value if never set"
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "llm": {
+        "description": "Read a system setting (default from SETTING_DEFAULTS).",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "讀一個系統設定 (setting.json)；沒設定過就用 SETTING_DEFAULTS，例如 api_qa_open 預設 True。",
+        "params": {
+          "name": "設定的名稱，例如 api_qa_open",
+          "default": "沒設定過、也不在 SETTING_DEFAULTS 時的值"
+        },
+        "returns": "設定值",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "set_setting",
+      "category": "setting",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Setting name, e.g. api_qa_open"
+          },
+          "value": {
+            "type": "string",
+            "description": "New value"
+          }
+        },
+        "required": [
+          "name",
+          "value"
+        ]
+      },
+      "llm": {
+        "description": "Change a system setting.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "改一個系統設定 (權限在網頁的管理員頁檢查)。",
+        "params": {
+          "name": "設定的名稱，例如 api_qa_open",
+          "value": "新的值，例如 True / False"
+        },
+        "returns": "全部設定",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

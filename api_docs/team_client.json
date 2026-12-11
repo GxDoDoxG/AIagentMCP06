@@ -1,0 +1,89 @@
+{
+  "module": "team_client.py",
+  "llm": {
+    "description": "Old team client: one LLM picks a tool from all servers (no login, uses the default group)."
+  },
+  "zh": {
+    "description": "舊的團隊 client：一個 LLM 從全部 server 的工具裡選 (沒有登入、用預設那組)。\n新的入口是 chat_service.py (有登入、名字換代號、新工具)。",
+    "details": []
+  },
+  "functions": [
+    {
+      "name": "handle_input",
+      "category": "client",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "routes": {
+            "type": "object",
+            "description": "Tool name to session"
+          },
+          "llm_tools": {
+            "type": "array",
+            "description": "Tools for the LLM"
+          },
+          "has_assign": {
+            "type": "boolean",
+            "description": "Whether the assign server is connected"
+          },
+          "user_input": {
+            "type": "string",
+            "description": "What the user typed"
+          }
+        },
+        "required": [
+          "routes",
+          "llm_tools",
+          "has_assign",
+          "user_input"
+        ]
+      },
+      "llm": {
+        "description": "Handle one input: guard, LLM, precheck, tool, postcheck.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "處理一句話：檢查輸入 → LLM 選工具 → precheck → write_guard → 呼叫 → postcheck。",
+        "params": {
+          "routes": "工具名稱 → 連到哪個 server 的 session",
+          "llm_tools": "給 LLM 選的工具清單",
+          "has_assign": "assign server 有沒有連上 (決定提示要不要放分派規則)",
+          "user_input": "使用者這次輸入的原話"
+        },
+        "returns": "沒有回傳值 (直接印出)",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "main",
+      "category": "client",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Interactive loop: read user input and handle it.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "命令列互動：一直讀使用者輸入，交給 handle_input，輸入 exit 結束。",
+        "params": {},
+        "returns": "沒有回傳值",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

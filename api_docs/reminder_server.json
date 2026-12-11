@@ -1,0 +1,48 @@
+{
+  "module": "reminder_server.py",
+  "llm": {
+    "description": "Reminder agent server: nudge a member (rules in reminders.py)."
+  },
+  "zh": {
+    "description": "催促 Agent 的 MCP server；規則在 reminders.py (網頁的催促按鈕也用同一份)。",
+    "details": [
+      "「幫我催促小張做事」→ nudge_member"
+    ]
+  },
+  "functions": [
+    {
+      "name": "nudge_member",
+      "category": "tool",
+      "writes": true,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Resolve the name and nudge.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "名字換成 ID，交給 reminders.nudge，整理成信封。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    }
+  ]
+}

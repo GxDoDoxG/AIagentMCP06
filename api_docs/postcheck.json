@@ -1,0 +1,316 @@
+{
+  "module": "postcheck.py",
+  "llm": {
+    "description": "Post-check after a tool: honest first line by status, and warn when one side's claim is written as fact.",
+    "internal": {
+      "PostCheck": "Result: header and warnings.",
+      "_nudge_header": "First line for nudge_member.",
+      "_report_header": "First line for report_done.",
+      "_complaint_header": "First line for submit_complaint.",
+      "_task_header": "First line for update_task_status (submitted or approved).",
+      "_as_list": "Turn a value into a list of non-empty strings."
+    }
+  },
+  "zh": {
+    "description": "執行後檢查：依結果如實寫第一行 (失敗不會講成成功)，衝突分析和反映內容把單方說法寫成事實就提醒。\n只檢查、不修改 server 回傳的資料。",
+    "details": [
+      "新工具的第一行在 NEW_TOOL_HEADERS：催促變成請組長、回報超過 3 天、反映交給教授或組長"
+    ],
+    "internal": {
+      "PostCheck": "檢查結果：第一行、提醒清單",
+      "_nudge_header": "nudge_member 的第一行",
+      "_report_header": "report_done 的第一行",
+      "_complaint_header": "submit_complaint 的第一行",
+      "_task_header": "update_task_status 的第一行 (送審中或已批准)",
+      "_as_list": "轉成不空的字串清單"
+    }
+  },
+  "functions": [
+    {
+      "name": "PostCheck.to_log",
+      "category": "log",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Result as a dict for the run log.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "結果轉成 dict，寫進執行紀錄。",
+        "params": {},
+        "returns": "{header, warnings}",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "status_header",
+      "category": "header",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "env": {
+            "type": "object",
+            "description": "Result envelope"
+          }
+        },
+        "required": [
+          "env"
+        ]
+      },
+      "llm": {
+        "description": "First line by status and tool.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "依 status 和工具決定第一行。",
+        "params": {
+          "env": "工具回傳的信封 (dict)"
+        },
+        "returns": "第一行文字",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "assign_header",
+      "category": "header",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "env": {
+            "type": "object",
+            "description": "Result envelope"
+          }
+        },
+        "required": [
+          "env"
+        ]
+      },
+      "llm": {
+        "description": "First line for assign_tasks by how many changed.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "assign_tasks 依實際改了幾項決定第一行。",
+        "params": {
+          "env": "工具回傳的信封 (dict)"
+        },
+        "returns": "第一行文字",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "find_speakers",
+      "category": "check",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_input": {
+            "type": "string",
+            "description": "What the user typed"
+          },
+          "parties": {
+            "type": "array",
+            "description": "People in the conflict"
+          }
+        },
+        "required": [
+          "user_input",
+          "parties"
+        ]
+      },
+      "llm": {
+        "description": "Parties who speak for themselves in the text.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "衝突雙方裡，原話有自己發言的人 (例如「小明說」)。",
+        "params": {
+          "user_input": "使用者這次輸入的原話",
+          "parties": "衝突的雙方"
+        },
+        "returns": "名字清單",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "count_voices",
+      "category": "check",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_input": {
+            "type": "string",
+            "description": "What the user typed"
+          },
+          "parties": {
+            "type": "array",
+            "description": "People in the conflict"
+          }
+        },
+        "required": [
+          "user_input",
+          "parties"
+        ]
+      },
+      "llm": {
+        "description": "How many sides spoke in the text.",
+        "returns": "integer"
+      },
+      "zh": {
+        "description": "原話裡有幾方表達意見。",
+        "params": {
+          "user_input": "使用者這次輸入的原話",
+          "parties": "衝突的雙方"
+        },
+        "returns": "幾方",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "check_conflict",
+      "category": "check",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "env": {
+            "type": "object",
+            "description": "Result envelope"
+          },
+          "user_input": {
+            "type": "string",
+            "description": "What the user typed"
+          }
+        },
+        "required": [
+          "env",
+          "user_input"
+        ]
+      },
+      "llm": {
+        "description": "Warnings for one-sided conflict analysis.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "衝突分析是不是只有單方說法、有沒有寫成事實。",
+        "params": {
+          "env": "工具回傳的信封 (dict)",
+          "user_input": "使用者這次輸入的原話"
+        },
+        "returns": "提醒清單",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "check_complaint",
+      "category": "check",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "env": {
+            "type": "object",
+            "description": "Result envelope"
+          }
+        },
+        "required": [
+          "env"
+        ]
+      },
+      "llm": {
+        "description": "Warnings when a complaint states a claim as fact.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "反映內容提到被反映的人卻沒寫是誰說的，就提醒。",
+        "params": {
+          "env": "工具回傳的信封 (dict)"
+        },
+        "returns": "提醒清單",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "run_postcheck",
+      "category": "check",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "env": {
+            "type": "object",
+            "description": "Result envelope"
+          },
+          "user_input": {
+            "type": "string",
+            "description": "What the user typed"
+          }
+        },
+        "required": [
+          "env"
+        ]
+      },
+      "llm": {
+        "description": "Run all post-checks on an envelope.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "檢查一個信封：第一行和提醒。",
+        "params": {
+          "env": "工具回傳的信封 (dict)",
+          "user_input": "使用者這次輸入的原話"
+        },
+        "returns": "PostCheck",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

@@ -1,0 +1,210 @@
+{
+  "module": "routes_mcp.py",
+  "llm": {
+    "description": "Routes: chat page with polling; shared MCP connections in a background loop.",
+    "internal": {
+      "_Connections": "Shared MCP connections in a background asyncio loop.",
+      "_Proxy": "Call a shared session from another thread.",
+      "_Job": "One user's running chat turn.",
+      "_run_job": "Run ChatService.handle for a job."
+    }
+  },
+  "zh": {
+    "description": "聊天頁：前端每 0.5 秒輪詢進度、中途的問題、結果。\n全部 server 只連一次大家共用；每一句在自己的執行緒跑，ask 等回答不會卡住別人 (_Proxy 把呼叫交給共用連線)。",
+    "details": [
+      "ask 最多等 5 分鐘，逾時當作取消；同一個人一次只能跑一句"
+    ],
+    "internal": {
+      "_Connections": "共用的 MCP 連線 (背景執行緒裡的 asyncio 迴圈)",
+      "_Proxy": "在別的執行緒呼叫共用連線的 call_tool",
+      "_Job": "一個使用者正在跑的那一句",
+      "_run_job": "在執行緒裡跑 ChatService.handle，結果存進 job"
+    }
+  },
+  "functions": [
+    {
+      "name": "_Connections.start",
+      "category": "chat",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Start the shared connections once.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "第一次用聊天時連上全部 server (只做一次)。",
+        "params": {},
+        "returns": "沒有回傳值",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "_Proxy.call_tool",
+      "category": "chat",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Run call_tool on the shared loop and wait.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "把 call_tool 交給共用連線的迴圈，等它做完。",
+        "params": {},
+        "returns": "tools/call 的結果",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "_Job.ask",
+      "category": "chat",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "question": {
+            "type": "string",
+            "description": "Question for the user"
+          }
+        },
+        "required": [
+          "question"
+        ]
+      },
+      "llm": {
+        "description": "Wait for the user's answer (timeout means cancel).",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "等使用者在網頁回答；逾時回傳「取消」。",
+        "params": {
+          "question": "要問使用者的問題"
+        },
+        "returns": "回答",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "chat",
+      "category": "route",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Chat page.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "聊天頁；沒有教授會顯示提醒。",
+        "params": {},
+        "returns": "網頁",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "send",
+      "category": "route",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Start handling one message.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "送出一句話，背景開始跑。",
+        "params": {},
+        "returns": "JSON",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "poll",
+      "category": "route",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "New console lines, question and result.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "拿新的 console 行、中途的問題、結果。",
+        "params": {},
+        "returns": "JSON",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "answer",
+      "category": "route",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Answer the pending question.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "回答中途的問題。",
+        "params": {},
+        "returns": "JSON",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

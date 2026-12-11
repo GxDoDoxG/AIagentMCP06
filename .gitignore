@@ -1,0 +1,19 @@
+.env
+__pycache__/
+.venv/
+.venv_mcp/
+data/
+_backup_前端原版/
+keys/
+
+# ===== 紀錄與隱私 =====
+# 金鑰：只上傳 .env.example，真正的 .env (與其他 .env.xxx) 留在自己電腦
+.env.*
+!.env.example
+# 執行紀錄：就算已經遮蔽，也只留在自己電腦
+agent_runs.jsonl
+runs.jsonl
+*.log
+# 命令列版執行時產生的資料：內含組員姓名與會議內容
+project_state.json
+meetings.json

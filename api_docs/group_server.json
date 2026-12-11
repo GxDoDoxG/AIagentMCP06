@@ -1,0 +1,54 @@
+{
+  "module": "group_server.py",
+  "llm": {
+    "description": "Group agent server: change the group leader (asked twice).",
+    "internal": {
+      "_member": "Account name or name to a member ID."
+    }
+  },
+  "zh": {
+    "description": "小組 Agent 的 MCP server：換組長。\n權限在 account.change_leader (組長、教授、管理員)；聊天時寫入保護按 y 之後，還會列出組員清單再選一次 (new_tools.second_confirm)。",
+    "details": [
+      "「把組長換成小華」→ change_leader"
+    ],
+    "internal": {
+      "_member": "帳號名或名字換成這組的人的 ID"
+    }
+  },
+  "functions": [
+    {
+      "name": "change_leader",
+      "category": "tool",
+      "writes": true,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Change the leader to another member.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "換組長；新組長要是這組的組員。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    }
+  ]
+}

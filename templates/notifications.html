@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}提醒{% endblock %}
+{% block content %}
+<div class="d-flex mb-3"><h3 class="mb-0">提醒</h3>
+  <form method="post" action="{{ url_for('auth.read_all') }}" class="ms-auto" data-no-confirm>
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}"><button class="btn btn-sm btn-outline-secondary">全部標記已讀</button>
+  </form></div>
+<ul class="list-group">
+  {% for n in items %}
+  <li class="list-group-item d-flex gap-2 {{ '' if n.read else 'unread' }}">
+    <span class="text-muted small text-nowrap">{{ n.created_at }}</span>
+    <span>{{ n.message }}</span>
+    {% if not n.read %}
+    <form method="post" action="{{ url_for('auth.read_one', nid=n.id) }}" class="ms-auto" data-no-confirm>
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}"><button class="btn btn-sm btn-link">已讀</button>
+    </form>
+    {% endif %}
+  </li>
+  {% else %}<li class="list-group-item text-muted">沒有提醒</li>{% endfor %}
+</ul>
+{% endblock %}

@@ -1,0 +1,711 @@
+{
+  "module": "api_qa_client.py",
+  "llm": {
+    "description": "Q&A client: answers questions about this project's code using the API docs.",
+    "internal": {
+      "_norm": "Lower-case a name and drop .py, so names compare loosely.",
+      "_json_obj": "Read the first {...} JSON object out of an LLM reply; {} if there is none.",
+      "_scan_text": "Find names from a list inside free text, ordered by position, whole words only.",
+      "ApiQA._result": "Build the result dict: plan, answer, mode, steps, notes and cost numbers."
+    }
+  },
+  "zh": {
+    "description": "問專案「這是怎麼做到的」的 MCP client：先選 .py、再選 API，印出每個 API 的中文詳細說明，最後請 LLM 總結這些 API 之間的關係。\n送給 LLM 的只有英文簡短說明，所以選得快；中文詳細說明只印在畫面上，寫多長都不影響速度。每次送給 LLM 的字數都有上限，API 太多時改成每個 .py 分開統整，再一起總結。",
+    "details": [
+      "流程四步：1 選檔案 (問 LLM 一次)、2 每個 .py 選 API (每個 .py 問一次)、3 拿說明和誰呼叫誰 (get_api、get_source，不用 LLM)、4 最終回覆 (問 LLM)",
+      "畫面上的順序：每個 .py 這次要做什麼 → 選到的每個 API 和它的中文詳細說明 (全部都印) → 最後是 LLM 的關係總結",
+      "最終回覆是關係總結：先後順序、誰的回傳值傳給誰的哪個參數、誰呼叫誰 (get_source 找到的 calls)；每個 API 自己的說明不再重講",
+      "送給 LLM 的全部是英文：每個 API 一行 (名稱和參數、一句話說明、回傳、會呼叫哪些 API)；只有使用者打的問題是中文；只有最終回覆用繁體中文 (ANSWER_LANGUAGE)",
+      "第 1 步順便請 LLM 把問題改寫成英文 (question_en)，不用多問一次，之後每一步都用英文問題",
+      "最終回覆：API 不多 (MAX_FULL_APIS 以內、說明不超過 MAX_CONTEXT_CHARS 字) → 一次給 LLM；太多 → 每個 .py 分開統整 (太長再切段)，最後只給各檔統整",
+      "LLM 選的名稱都要真的存在；選錯或格式不對就改用 server 的 search_api (備案)，並寫進備註",
+      "常數 (直接讀 api_qa_client.py 現在的值)：MAX_MODULES=5、MAX_APIS_PER_MODULE=15、MAX_FULL_APIS=40、MAX_CONTEXT_CHARS=8000、ANSWER_MAX_TOKENS=1500 (Cloudflare 預設 256 會被切掉)、MIN_FALLBACK_SCORE=5 (備案至少要這麼相關，避免只對到一個詞就硬答)",
+      "內部小工具：_norm 名稱轉小寫去掉 .py、_json_obj 從回答裡讀出 JSON、_scan_text 在文字裡找清單上的名稱、ApiQA._result 整理結果",
+      "執行：python api_qa_client.py (一直問) 或後面加問題 (只問一題)；client 會自己把 api_qa_server.py 開起來；需要 .env 的 Cloudflare 金鑰"
+    ],
+    "internal": {
+      "_norm": "名稱轉小寫、去掉 .py，比對時寬鬆一點",
+      "_json_obj": "從 LLM 的回答裡讀出第一個 {...} JSON；沒有就回傳 {}",
+      "_scan_text": "在文字裡找清單上的名稱，依出現位置排序，要整個字相同才算",
+      "ApiQA._result": "整理成結果 dict：plan、answer、mode、steps、notes 和花費"
+    }
+  },
+  "functions": [
+    {
+      "name": "llm_doc",
+      "category": "llm",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "d": {
+            "type": "object",
+            "description": "Full API entry from get_api, with source attached"
+          }
+        },
+        "required": [
+          "d"
+        ]
+      },
+      "llm": {
+        "description": "Make the one-line English doc of an API.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "把一個 API 轉成送給 LLM 的一行英文\n例如 - add_member(group_id, user_id): Add a student to a group. Returns object (group + members). Calls get_group.\nLLM 只拿到這一行：名稱和參數、一句話說明、回傳什麼、會呼叫哪些 API。回傳和 Calls 是讓 LLM 總結「誰的回傳值傳給誰、誰呼叫誰」用的；中文的詳細說明完全不送，所以每個 API 平均只有一百多個字。",
+        "params": {
+          "d": "get_api 拿到的完整說明 (第 3 步會加上 source)"
+        },
+        "returns": "一行英文字串",
+        "errors": [],
+        "steps": [
+          "開頭是 - 加上 signature 和 llm 的一句話說明",
+          "有 llm.returns 就接上 Returns ...",
+          "有 source 的話，從 calls 挑出 kind 是 api 的 (說明檔裡有的 API) 接上 Calls ...；內部小工具 (_load、_writing…) 不放"
+        ],
+        "notes": [],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "llm_docs_text",
+      "category": "llm",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "details": {
+            "type": "array",
+            "description": "Full API entries"
+          }
+        },
+        "required": [
+          "details"
+        ]
+      },
+      "llm": {
+        "description": "Join API lines into the text sent to the LLM.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "把好幾個 API 排成送給 LLM 的文字\n每個 .py 先一行標題 (例如 database.py:)，底下每個 API 一行 (llm_doc)。",
+        "params": {
+          "details": "選到的 API (完整說明)"
+        },
+        "returns": "多行的英文字串",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "make_llm",
+      "category": "llm",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Create the LLM client from the .env keys.",
+        "returns": "LLM client"
+      },
+      "zh": {
+        "description": "讀 .env 的 Cloudflare 金鑰，建立 LLM client\nCloudflare Workers AI 提供跟 OpenAI 一樣格式的 API，所以直接用 openai 套件，只要把 base_url 換成 Cloudflare 的網址。金鑰放在 .env，不寫在程式裡。",
+        "params": {},
+        "returns": "OpenAI 相容的 client (連到 Cloudflare Workers AI)",
+        "errors": [
+          {
+            "status": "SystemExit",
+            "when": "找不到 CLOUDFLARE_ACCOUNT_ID 或 CLOUDFLARE_API_TOKEN"
+          }
+        ],
+        "steps": [
+          "專案裡有 common.py 就用它的 load_project_env 載入 .env (跟其他 client 一樣)；沒有的話，有裝 python-dotenv 就從這個資料夾往上層找 .env",
+          "讀 CLOUDFLARE_ACCOUNT_ID、CLOUDFLARE_API_TOKEN，缺一個就結束程式",
+          "建立 OpenAI client，base_url 指向 Cloudflare"
+        ],
+        "notes": [],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "pick_names",
+      "category": "pick",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "reply": {
+            "type": "string",
+            "description": "LLM reply"
+          },
+          "valid": {
+            "type": "array",
+            "description": "Names that really exist"
+          },
+          "key": {
+            "type": "string",
+            "description": "JSON key, e.g. apis"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Max names"
+          }
+        },
+        "required": [
+          "reply",
+          "valid",
+          "key",
+          "limit"
+        ]
+      },
+      "llm": {
+        "description": "Pick valid names from an LLM reply.",
+        "returns": "list of names"
+      },
+      "zh": {
+        "description": "從 LLM 的回答挑出名稱，一定要是清單裡有的\nLLM 回答不一定照格式，有時候不是 JSON，有時候會編出不存在的 API 名稱。所以先試著讀 JSON，不行再從文字裡找，最後只留下清單上真的有的名稱。",
+        "params": {
+          "reply": "LLM 的回答",
+          "valid": "真的存在的名稱",
+          "key": "JSON 裡的 key，例如 apis",
+          "limit": "最多幾個"
+        },
+        "returns": "名稱的 list (照 LLM 給的順序，去掉重複，最多 limit 個)",
+        "errors": [],
+        "steps": [
+          "用 _json_obj 把回答裡的 {...} 當 JSON 讀，拿 key 對應的 list",
+          "大小寫、有沒有 .py 都當成一樣 (_norm)，不在清單裡的 (LLM 編的) 丟掉",
+          "不是 JSON 或一個都不對：用 _scan_text 在文字裡找清單上的名稱，依出現位置排序",
+          "名稱是別的名稱的一部分時不算 (get_group 不會被 get_group_detail 對到)"
+        ],
+        "notes": [],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "pick_modules",
+      "category": "pick",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "reply": {
+            "type": "string",
+            "description": "LLM reply"
+          },
+          "valid": {
+            "type": "array",
+            "description": "Files that really exist"
+          },
+          "question": {
+            "type": "string",
+            "description": "Fallback task"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Max files"
+          }
+        },
+        "required": [
+          "reply",
+          "valid",
+          "question"
+        ]
+      },
+      "llm": {
+        "description": "Pick valid files and tasks from an LLM reply.",
+        "returns": "list of (file, task)"
+      },
+      "zh": {
+        "description": "讀第 1 步的回答：要用哪些 .py、每個這次要做什麼\n跟 pick_names 一樣不相信 LLM 一定照格式，檔名一定要是清單上真的有的才收。",
+        "params": {
+          "reply": "LLM 的回答",
+          "valid": "真的存在的檔名",
+          "question": "沒給任務時用的問題",
+          "limit": "最多幾個 .py"
+        },
+        "returns": "[(檔名, 要做的事), ...]",
+        "errors": [],
+        "steps": [
+          "讀 JSON 的 modules：可以是 {module, task} 或只有檔名",
+          "檔名要真的存在；只有檔名時，要做的事用 question",
+          "不是 JSON：在文字裡找檔名",
+          "同一個檔案只留第一次，最多 limit 個"
+        ],
+        "notes": [],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "chunk_docs",
+      "category": "limit",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "docs": {
+            "type": "array",
+            "description": "API lines from llm_doc"
+          },
+          "max_chars": {
+            "type": "integer",
+            "description": "Max characters per chunk"
+          }
+        },
+        "required": [
+          "docs",
+          "max_chars"
+        ]
+      },
+      "llm": {
+        "description": "Split API lines into chunks under a size limit.",
+        "returns": "list of chunks"
+      },
+      "zh": {
+        "description": "把每個 API 的那一行切成好幾段，每段接起來都不超過 max_chars 字\nAPI 太多時，一次送出去會超過上限，所以切成好幾段，每段分開交給 LLM 統整。",
+        "params": {
+          "docs": "llm_doc 產生的每一行",
+          "max_chars": "每段最多幾個字"
+        },
+        "returns": "段的 list，每段是好幾行",
+        "errors": [],
+        "steps": [
+          "一行一行加進目前這段",
+          "加了會超過上限 → 目前這段收起來，開新的一段",
+          "一行本身就超過上限的話，自己一段"
+        ],
+        "notes": [
+          "API 太多時，每個 .py 的說明用它切段，每段分別交給 LLM 統整"
+        ],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "ApiQA",
+      "category": "flow",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "session": {
+            "type": "object",
+            "description": "Connected MCP ClientSession"
+          },
+          "llm": {
+            "type": "object",
+            "description": "LLM client"
+          },
+          "model": {
+            "type": "string",
+            "description": "Model name"
+          },
+          "show": {
+            "type": "object",
+            "description": "Function that prints progress"
+          },
+          "max_full_apis": {
+            "type": "integer",
+            "description": "Max APIs sent in one final request"
+          },
+          "max_context_chars": {
+            "type": "integer",
+            "description": "Max characters of docs per request"
+          }
+        },
+        "required": [
+          "session",
+          "llm"
+        ]
+      },
+      "llm": {
+        "description": "Create the Q&A helper.",
+        "returns": "ApiQA object"
+      },
+      "zh": {
+        "description": "建立問答物件：記住 MCP 連線、LLM、上限\n把 MCP 連線、LLM 和上限記在物件裡，之後每個問題都呼叫 ask。",
+        "params": {
+          "session": "已經連上 server 的 MCP ClientSession",
+          "llm": "LLM client (make_llm 建立的)",
+          "model": "模型名稱，預設 MODEL_NAME",
+          "show": "印進度的函式，預設 print；測試時換成不印",
+          "max_full_apis": "最多幾個 API 一次給 LLM",
+          "max_context_chars": "一次送給 LLM 的說明最多幾個字"
+        },
+        "returns": "ApiQA 物件",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "ApiQA.tool",
+      "category": "flow",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Tool name"
+          },
+          "args": {
+            "type": "object",
+            "description": "Tool arguments"
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "llm": {
+        "description": "Call one MCP tool.",
+        "returns": "envelope"
+      },
+      "zh": {
+        "description": "呼叫 server 的一個工具\nMCP 工具回傳的是文字，裡面是 JSON 字串 (信封)，要轉回 dict 才能用。",
+        "params": {
+          "name": "工具名稱",
+          "args": "工具的參數"
+        },
+        "returns": "server 回傳的信封 (dict)",
+        "errors": [],
+        "steps": [
+          "session.call_tool 送出 tools/call",
+          "把 content[0].text 的 JSON 字串轉成 dict"
+        ],
+        "notes": [],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "ApiQA.chat",
+      "category": "flow",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "system": {
+            "type": "string",
+            "description": "System prompt"
+          },
+          "user": {
+            "type": "string",
+            "description": "User message"
+          },
+          "max_tokens": {
+            "type": "integer",
+            "description": "Max output tokens"
+          }
+        },
+        "required": [
+          "system",
+          "user",
+          "max_tokens"
+        ]
+      },
+      "llm": {
+        "description": "Ask the LLM once.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "問 LLM 一次\nopenai 套件是同步的，直接呼叫會卡住整個 asyncio，MCP 連線也會跟著停，所以丟到另一個執行緒跑。",
+        "params": {
+          "system": "system prompt",
+          "user": "使用者訊息",
+          "max_tokens": "LLM 最多回幾個 token"
+        },
+        "returns": "LLM 回答的文字",
+        "errors": [],
+        "steps": [
+          "組成 system + user 兩則訊息",
+          "LLM client 是同步的，用 asyncio.to_thread 丟到另一個執行緒，才不會卡住 MCP 連線"
+        ],
+        "notes": [],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "ApiQA.step",
+      "category": "flow",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "steps": {
+            "type": "array",
+            "description": "Step list to append to"
+          },
+          "title": {
+            "type": "string",
+            "description": "Step name"
+          },
+          "started": {
+            "type": "number",
+            "description": "Start time from perf_counter"
+          },
+          "sent": {
+            "type": "integer",
+            "description": "Characters sent to the LLM"
+          },
+          "detail": {
+            "type": "string",
+            "description": "What happened"
+          }
+        },
+        "required": [
+          "steps",
+          "title",
+          "started",
+          "sent",
+          "detail"
+        ]
+      },
+      "llm": {
+        "description": "Record and print one step.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "記下一步花多久、送了幾個字，並印出進度\n每一步都印進度，讓使用者知道現在跑到哪、用了什麼工具、送了幾個字。",
+        "params": {
+          "steps": "要加進去的步驟清單",
+          "title": "步驟名稱",
+          "started": "開始時間 (perf_counter)",
+          "sent": "這一步送給 LLM 幾個字",
+          "detail": "這一步的結果"
+        },
+        "returns": "無",
+        "errors": [],
+        "steps": [
+          "算出花了幾秒",
+          "加進 steps",
+          "用 show 印出「[第幾步] 名稱：結果 (幾秒，送出幾字)」"
+        ],
+        "notes": [],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "ApiQA.ask",
+      "category": "flow",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "question": {
+            "type": "string",
+            "description": "The user's question"
+          }
+        },
+        "required": [
+          "question"
+        ]
+      },
+      "llm": {
+        "description": "Answer one question in four steps.",
+        "returns": "result object"
+      },
+      "zh": {
+        "description": "回答一個問題 (整個流程都在這裡)\n整個問答的流程都在這裡。為了不超過 token 上限，不會一次把全部說明給 LLM：先選 .py，再選 API，最後只把選到的 API 的英文簡短說明交給 LLM 寫關係總結；每一步 LLM 選錯都有關鍵字搜尋當備案。",
+        "params": {
+          "question": "使用者的問題"
+        },
+        "returns": "{question, question_en, plan: [{module, task, apis, details}], answer, mode (full / by_file / none), steps, notes, total_apis, llm_calls, chars_sent, max_single_call, doc_chars, seconds}",
+        "errors": [],
+        "steps": [
+          "第 1 步：list_modules 拿檔案清單 (英文一句話)，問 LLM 要用哪些 .py、每個要做什麼，並把問題改寫成英文",
+          "第 1 步沒選到：用 search_api 搜原問題，相關度至少 MIN_FALLBACK_SCORE 的結果在哪些檔案 (備案)；還是沒有就回答找不到",
+          "第 2 步：每個 .py 用 list_apis 拿 API 清單 (英文一句話)，問 LLM 是哪些 API 負責、選了幾個；LLM 說的數量和實際有效的不同就寫進備註",
+          "第 2 步沒選到：在那個 .py 裡用原問題、任務、英文問題當關鍵字搜尋 (備案)",
+          "第 3 步：get_api 拿選中的 API 完整說明 (中文給人看)，get_source (include_code=False) 拿行號和它呼叫了哪些 API (不用 LLM)",
+          "第 4 步：用 llm_docs_text 把每個 API 轉成一行英文；不超過上限 → 一次給 LLM，請它總結這些 API 的關係：順序、誰的回傳值傳給誰、誰呼叫誰 (mode=full)",
+          "超過上限 → 每個 .py 用 chunk_docs 切段，每段請 LLM 用英文統整這個 .py 裡的關係，最後只把統整給 LLM 寫跨檔案的關係總結 (mode=by_file)"
+        ],
+        "notes": [
+          "每一步都用 step 記錄時間和送出的字數",
+          "最終回覆用 ANSWER_LANGUAGE (繁體中文)，其他都是英文"
+        ],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "indent_text",
+      "category": "display",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Text, may have several lines"
+          },
+          "prefix": {
+            "type": "string",
+            "description": "Indent to add"
+          }
+        },
+        "required": [
+          "text",
+          "prefix"
+        ]
+      },
+      "llm": {
+        "description": "Indent each line of a text.",
+        "returns": "list of lines"
+      },
+      "zh": {
+        "description": "多行的文字每一行前面都加上縮排",
+        "params": {
+          "text": "文字，可以有好幾行",
+          "prefix": "要加的縮排"
+        },
+        "returns": "文字的 list",
+        "errors": [],
+        "steps": [],
+        "notes": [
+          "中文詳細說明可能有好幾行 (第一行摘要、後面是細節)，印出來時每一行都要對齊"
+        ],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "format_api",
+      "category": "display",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "n": {
+            "type": "integer",
+            "description": "Index, 0-based"
+          },
+          "d": {
+            "type": "object",
+            "description": "Full API entry"
+          }
+        },
+        "required": [
+          "n",
+          "d"
+        ]
+      },
+      "llm": {
+        "description": "Format one API's Chinese docs.",
+        "returns": "list of lines"
+      },
+      "zh": {
+        "description": "把一個 API 的中文詳細說明排成給人看的幾行\n只印在畫面上、不送給 LLM，所以說明寫多長都可以。",
+        "params": {
+          "n": "第幾個 (從 0 開始)",
+          "d": "完整說明"
+        },
+        "returns": "文字的 list：呼叫樣子和在第幾行、做什麼 (詳細說明)、吃什麼、回傳什麼、裡面怎麼做、什麼時候出錯、要注意、裡面用到、會不會寫檔、給不給 LLM 用",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "format_result",
+      "category": "display",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "r": {
+            "type": "object",
+            "description": "Result from ApiQA.ask"
+          }
+        },
+        "required": [
+          "r"
+        ]
+      },
+      "llm": {
+        "description": "Format the whole answer for people.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "把整個問答結果排成給人看的文字\n順序是：每個 .py 這次要做什麼 → 選到的每個 API 和它的中文詳細說明 → 最後是 LLM 總結這些 API 之間的關係。",
+        "params": {
+          "r": "ApiQA.ask 的結果"
+        },
+        "returns": "文字：問題、LLM 理解成、每個 .py 要做的事和每個 API 的中文詳細說明、關係總結、備註、問了幾次 LLM、送了幾個字",
+        "errors": [],
+        "steps": [
+          "印問題，以及 LLM 改寫的英文問題",
+          "每個 .py 印出要做的事",
+          "每個選到的 API 都用 format_api 印出中文詳細說明 (不管幾個都全部印)",
+          "印「這些 API 之間的關係 (LLM 總結)」；API 太多、分檔統整時標題會註明",
+          "印備註、花費 (問了幾次、送了幾個字、單次最多幾個字)"
+        ],
+        "notes": [],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "main",
+      "category": "flow",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Entry point: connect to the server and answer questions.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "程式進入點\nclient 會自己把 api_qa_server.py 開成子程序，用 stdin / stdout 跟它講 MCP，所以只要執行 client 就好。",
+        "params": {},
+        "returns": "無",
+        "errors": [],
+        "steps": [
+          "stdin、stdout 設成 UTF-8",
+          "make_llm 建立 LLM client",
+          "用 stdio_client 把 api_qa_server.py 開成子程序，ClientSession 握手",
+          "後面有問題就只問一題；沒有就一直問，輸入 exit 離開",
+          "某一題出錯 (例如 LLM 連不上) 只印 [Error]，可以繼續問"
+        ],
+        "notes": [],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

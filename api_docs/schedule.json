@@ -1,0 +1,907 @@
+{
+  "module": "schedule.py",
+  "llm": {
+    "description": "Time calculations: expand repeating items, free time, conflicts, upcoming items.",
+    "internal": {
+      "_day_range": "Yield every date from start_date to end_date (inclusive).",
+      "_repeat_rule": "Return the repeat dict if it is a valid rule, otherwise None.",
+      "_busy_of": "All busy slots of the given users in a window, each item counted once."
+    }
+  },
+  "zh": {
+    "description": "規則層：算時間 (展開重複行程、空閒時間、時間衝突、近期的事)。\n資料都從 database.py 拿，只算時間、不改資料；網頁的行事曆和 MCP (例如找大家什麼時候有空) 都呼叫它。誰看得到交給 account.visible_assignments。",
+    "details": [
+      "時間格式跟 database 一樣：start、end 是 YYYY-MM-DD HH:MM，due 是 YYYY-MM-DD；有 start 和 end 才算佔用時間",
+      "重複規則 repeat 是 dict：{freq: daily / weekly, until: 最後一天, weekdays: [0 週一 … 6 週日], interval: 每幾天/週, count: 共幾次}",
+      "例如「這週每天 08:00-12:00」：start 2026-12-07 08:00、end 2026-12-07 12:00、repeat {freq: daily, until: 2026-12-13}",
+      "常數：DAY_START 08:00、DAY_END 22:00 (找空閒時間的範圍)、MIN_MINUTES 30、UPCOMING_LIMIT 10、MAX_OCCURRENCES 1000",
+      "沒說幾點時的預設時段 PERIODS：早上 07:00-12:00 (上午一樣)、中午 12:00-13:30、下午 13:30-18:00、晚上 19:30-24:00 (存成隔天 00:00)",
+      "not_past：過去的空閒時段不列；busy_complement：「只有下午有空」算出其他沒空的時段"
+    ],
+    "internal": {
+      "_day_range": "列出 start_date 到 end_date (含) 的每一天",
+      "_repeat_rule": "repeat 是合格的規則就回傳 dict，不是 (沒有、或一句文字) 回傳 None",
+      "_busy_of": "這些人在一段時間裡的所有忙碌時段，同一件事只算一次"
+    }
+  },
+  "functions": [
+    {
+      "name": "parse_time",
+      "category": "time",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "description": "Time text"
+          }
+        },
+        "required": [
+          "value"
+        ]
+      },
+      "llm": {
+        "description": "Parse \"YYYY-MM-DD HH:MM\" or \"YYYY-MM-DD\" into a datetime.",
+        "returns": "datetime"
+      },
+      "zh": {
+        "description": "把時間字串轉成 datetime，之後才能比大小、加減時間。\n資料庫裡的時間都是字串 (\"2026-12-08 10:00\")，字串不能直接算「過了幾分鐘」，所以先轉成 datetime。只有日期 (\"2026-12-08\") 的當作那天 00:00。",
+        "params": {
+          "value": "時間字串，或已經是 datetime / date"
+        },
+        "returns": "datetime，例如 datetime(2026, 12, 8, 10, 0)",
+        "errors": [
+          {
+            "status": 400,
+            "when": "格式不是 YYYY-MM-DD HH:MM 也不是 YYYY-MM-DD"
+          }
+        ],
+        "steps": [
+          "本來就是 datetime 直接回傳；是 date 就補上 00:00",
+          "先試 `datetime.strptime(text, \"%Y-%m-%d %H:%M\")`，失敗再試只有日期的格式",
+          "兩個都失敗丟 DataError (400)"
+        ],
+        "notes": [],
+        "expose_reason": "程式內部用的計算，MCP 的工具 (例如找空閒時間) 會包一層再給 LLM"
+      }
+    },
+    {
+      "name": "format_time",
+      "category": "time",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "dt": {
+            "type": "object",
+            "description": "datetime"
+          }
+        },
+        "required": [
+          "dt"
+        ]
+      },
+      "llm": {
+        "description": "Format a datetime as \"YYYY-MM-DD HH:MM\".",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "datetime 轉回字串，格式跟資料庫一樣。",
+        "params": {
+          "dt": "datetime"
+        },
+        "returns": "例如 \"2026-12-08 10:00\"",
+        "errors": [],
+        "steps": [
+          "`dt.strftime(\"%Y-%m-%d %H:%M\")`"
+        ],
+        "notes": [],
+        "expose_reason": "程式內部用的計算，MCP 的工具 (例如找空閒時間) 會包一層再給 LLM"
+      }
+    },
+    {
+      "name": "occurrences",
+      "category": "repeat",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "assignment": {
+            "type": "object",
+            "description": "Item"
+          },
+          "start": {
+            "type": "string",
+            "description": "Window start"
+          },
+          "end": {
+            "type": "string",
+            "description": "Window end (exclusive)"
+          }
+        },
+        "required": [
+          "assignment",
+          "start",
+          "end"
+        ]
+      },
+      "llm": {
+        "description": "Time slots an item takes inside a window, expanding repeats.",
+        "returns": "array of (start, end)"
+      },
+      "zh": {
+        "description": "算出一件事在某段時間裡佔用了哪些時段，重複的行程會展開成好幾段。\n例如「這週每天 08:00-12:00」只存成一筆事情 (start、end 是第一天，repeat 寫每天到週日)，要知道 12/10 那天有沒有空，就要靠它展開。只有期限、沒有 start 和 end 的工作不佔用時間，回傳空的。",
+        "params": {
+          "assignment": "一件事情 (要有 start、end；可以有 repeat)",
+          "start": "從什麼時候開始算，\"YYYY-MM-DD HH:MM\" 或 \"YYYY-MM-DD\"",
+          "end": "算到什麼時候 (不含)，格式同上"
+        },
+        "returns": "(開始, 結束) 的 list，都是 datetime，例如 [(12/9 08:00, 12/9 12:00), (12/10 08:00, 12/10 12:00)]",
+        "errors": [],
+        "steps": [
+          "沒有 start 或 end → 回傳 []",
+          "`length = 結束 - 開始` 記住一次多長",
+          "`_repeat_rule` 看 repeat 是不是合格的規則；不是 (沒有、或一句文字) 就當作不重複，有跟範圍重疊就回傳那一段",
+          "重複的：從第一次那天開始一天一天往後看，daily 每 interval 天一次；weekly 有 weekdays 就看是不是那幾天，沒有就每 7×interval 天一次",
+          "超過 until、做滿 count 次、或超過範圍結束就停；範圍之前的也要算次數，count 才會對",
+          "有跟範圍重疊的那幾次才放進結果"
+        ],
+        "notes": [
+          "最多展開 MAX_OCCURRENCES 次，規則寫錯 (例如沒有結束) 也不會跑不完"
+        ],
+        "expose_reason": "程式內部用的計算，MCP 的工具 (例如找空閒時間) 會包一層再給 LLM"
+      }
+    },
+    {
+      "name": "expand",
+      "category": "repeat",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "assignments": {
+            "type": "array",
+            "description": "Items"
+          },
+          "start": {
+            "type": "string",
+            "description": "Window start"
+          },
+          "end": {
+            "type": "string",
+            "description": "Window end (exclusive)"
+          }
+        },
+        "required": [
+          "assignments",
+          "start",
+          "end"
+        ]
+      },
+      "llm": {
+        "description": "List every occurrence of items in a window (for the calendar).",
+        "returns": "array of item"
+      },
+      "zh": {
+        "description": "把好幾件事在某段時間裡的每一次都列出來，行事曆畫格子用。\n重複的事會變成好幾筆，每筆的 start、end 是那一次的時間，多一個 occurrence (第幾次)。",
+        "params": {
+          "assignments": "事情的 list",
+          "start": "從什麼時候開始算，\"YYYY-MM-DD HH:MM\" 或 \"YYYY-MM-DD\"",
+          "end": "算到什麼時候 (不含)，格式同上"
+        },
+        "returns": "事情的 list，照開始時間排序，例如 [{\"id\": \"a3\", \"title\": \"早上家裡有事\", \"start\": \"2026-12-09 08:00\", \"end\": \"2026-12-09 12:00\", \"occurrence\": 3}, ...]",
+        "errors": [],
+        "steps": [
+          "每件事用 `occurrences` 算出這段時間的每一次",
+          "每一次複製一份原本的事情 (`{**a, ...}`)，換上這一次的 start、end，加上 occurrence",
+          "repeat 有寫但看不懂的，標上 repeat_unknown，畫面可以提醒",
+          "全部照 start 排序"
+        ],
+        "notes": [
+          "回傳的還是完整內容；給別人看之前要先經過 account.visible_assignments (私事變成「沒空」)"
+        ],
+        "expose_reason": "程式內部用的計算，MCP 的工具 (例如找空閒時間) 會包一層再給 LLM"
+      }
+    },
+    {
+      "name": "merge_busy",
+      "category": "free",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "intervals": {
+            "type": "array",
+            "description": "Busy slots"
+          }
+        },
+        "required": [
+          "intervals"
+        ]
+      },
+      "llm": {
+        "description": "Merge overlapping or touching busy slots.",
+        "returns": "array of (start, end)"
+      },
+      "zh": {
+        "description": "把重疊或接在一起的忙碌時段合併成一段。\n例如 8-10、9-11、11-12 合併成 8-12，算空閒時間時才不會重複扣。",
+        "params": {
+          "intervals": "忙碌時段 [(開始, 結束), ...]"
+        },
+        "returns": "合併好、照時間排序的時段 list",
+        "errors": [],
+        "steps": [
+          "先照開始時間排序",
+          "一段一段看：開始時間 ≤ 上一段的結束 → 跟上一段合併 (結束取比較晚的)；不然另起一段"
+        ],
+        "notes": [],
+        "expose_reason": "程式內部用的計算，MCP 的工具 (例如找空閒時間) 會包一層再給 LLM"
+      }
+    },
+    {
+      "name": "free_slots",
+      "category": "free",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "busy": {
+            "type": "array",
+            "description": "Busy slots"
+          },
+          "start_date": {
+            "type": "string",
+            "description": "First day YYYY-MM-DD"
+          },
+          "end_date": {
+            "type": "string",
+            "description": "Last day YYYY-MM-DD (inclusive)"
+          },
+          "day_start": {
+            "type": "string",
+            "description": "Day starts at HH:MM"
+          },
+          "day_end": {
+            "type": "string",
+            "description": "Day ends at HH:MM"
+          },
+          "min_minutes": {
+            "type": "integer",
+            "description": "Minimum minutes"
+          }
+        },
+        "required": [
+          "busy",
+          "start_date",
+          "end_date"
+        ]
+      },
+      "llm": {
+        "description": "Free slots between busy times, day by day.",
+        "returns": "array of slot"
+      },
+      "zh": {
+        "description": "從忙碌時段算出空閒時段：每天只看 day_start 到 day_end (預設早上 8 點到晚上 10 點)，太短的不列。\ncommon_free_time、group_free_time 都是先收集大家的忙碌時段，再交給它算。\nday_end 可以是 \"24:00\" (算到半夜，用 at_clock 換成隔天 00:00)。",
+        "params": {
+          "busy": "忙碌時段 [(開始, 結束), ...]",
+          "start_date": "第一天，例如 \"2026-12-08\"",
+          "end_date": "最後一天 (含)，例如 \"2026-12-12\"",
+          "day_start": "一天從幾點開始算，預設 \"08:00\"",
+          "day_end": "一天算到幾點，預設 \"22:00\"",
+          "min_minutes": "空閒時段至少幾分鐘才列出來，預設 30"
+        },
+        "returns": "空閒時段的 list，例如 [{\"start\": \"2026-12-08 12:00\", \"end\": \"2026-12-08 13:00\", \"minutes\": 60}, ...]",
+        "errors": [],
+        "steps": [
+          "`merge_busy` 先合併忙碌時段",
+          "每一天用 cursor 記「目前算到幾點」，從 day_start 開始",
+          "照順序看每段忙碌：開始比 cursor 晚，中間那段就是空閒；然後 cursor 移到這段忙碌的結束",
+          "最後 cursor 到 day_end 之間也是空閒",
+          "少於 min_minutes 分鐘的拿掉，其他附上分鐘數"
+        ],
+        "notes": [],
+        "expose_reason": "程式內部用的計算，MCP 的工具 (例如找空閒時間) 會包一層再給 LLM"
+      }
+    },
+    {
+      "name": "common_free_time",
+      "category": "free",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_ids": {
+            "type": "array",
+            "description": "Users"
+          },
+          "start_date": {
+            "type": "string",
+            "description": "First day YYYY-MM-DD"
+          },
+          "end_date": {
+            "type": "string",
+            "description": "Last day YYYY-MM-DD (inclusive)"
+          },
+          "day_start": {
+            "type": "string",
+            "description": "Day starts at HH:MM"
+          },
+          "day_end": {
+            "type": "string",
+            "description": "Day ends at HH:MM"
+          },
+          "min_minutes": {
+            "type": "integer",
+            "description": "Minimum minutes"
+          }
+        },
+        "required": [
+          "user_ids",
+          "start_date",
+          "end_date"
+        ]
+      },
+      "llm": {
+        "description": "Slots when all the given users are free.",
+        "returns": "array of slot"
+      },
+      "zh": {
+        "description": "這幾個人全部都有空的時段，排會議用。\n每個人的事情 (小組的、個人的) 都算忙碌，重複的會展開；同一件事好幾個人都有只算一次。",
+        "params": {
+          "user_ids": "要一起有空的人，user_id 的 list",
+          "start_date": "第一天，例如 \"2026-12-08\"",
+          "end_date": "最後一天 (含)，例如 \"2026-12-12\"",
+          "day_start": "一天從幾點開始算，預設 \"08:00\"",
+          "day_end": "一天算到幾點，預設 \"22:00\"",
+          "min_minutes": "空閒時段至少幾分鐘才列出來，預設 30"
+        },
+        "returns": "空閒時段的 list，例如 [{\"start\": \"2026-12-08 12:00\", \"end\": \"2026-12-08 13:00\", \"minutes\": 60}, ...]",
+        "errors": [],
+        "steps": [
+          "`_busy_of`：每個人用 `database.assignments_of_user` 拿他的事情，用 `occurrences` 展開成忙碌時段",
+          "範圍算到 end_date 的隔天 00:00，最後一天才會算進去",
+          "交給 `free_slots` 算空閒"
+        ],
+        "notes": [],
+        "expose_reason": "程式內部用的計算，MCP 的工具 (例如找空閒時間) 會包一層再給 LLM"
+      }
+    },
+    {
+      "name": "group_free_time",
+      "category": "free",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          },
+          "start_date": {
+            "type": "string",
+            "description": "First day YYYY-MM-DD"
+          },
+          "end_date": {
+            "type": "string",
+            "description": "Last day YYYY-MM-DD (inclusive)"
+          },
+          "include_faculty": {
+            "type": "boolean",
+            "description": "Also include faculty"
+          },
+          "day_start": {
+            "type": "string",
+            "description": "Day starts at HH:MM"
+          },
+          "day_end": {
+            "type": "string",
+            "description": "Day ends at HH:MM"
+          },
+          "min_minutes": {
+            "type": "integer",
+            "description": "Minimum minutes"
+          }
+        },
+        "required": [
+          "group_id",
+          "start_date",
+          "end_date"
+        ]
+      },
+      "llm": {
+        "description": "Slots when the whole group (optionally with faculty) is free.",
+        "returns": "array of slot"
+      },
+      "zh": {
+        "description": "整組都有空的時段。\n組員個人的事 (例如「早上家裡有事」) 也算忙碌，所以排出來的時間大家都能來；要找教授開會就把 include_faculty 設成 True。",
+        "params": {
+          "group_id": "小組 ID，例如 \"g001\"",
+          "start_date": "第一天，例如 \"2026-12-08\"",
+          "end_date": "最後一天 (含)，例如 \"2026-12-12\"",
+          "include_faculty": "要不要連教授一起算 (要找教授開會時)，預設 False",
+          "day_start": "一天從幾點開始算，預設 \"08:00\"",
+          "day_end": "一天算到幾點，預設 \"22:00\"",
+          "min_minutes": "空閒時段至少幾分鐘才列出來，預設 30"
+        },
+        "returns": "空閒時段的 list，例如 [{\"start\": \"2026-12-08 12:00\", \"end\": \"2026-12-08 13:00\", \"minutes\": 60}, ...]",
+        "errors": [
+          {
+            "status": 404,
+            "when": "找不到小組"
+          }
+        ],
+        "steps": [
+          "`database.get_group` 拿組員名單 (members，組長也在裡面)",
+          "include_faculty 的話加上 faculty",
+          "交給 `common_free_time`"
+        ],
+        "notes": [],
+        "expose_reason": "程式內部用的計算，MCP 的工具 (例如找空閒時間) 會包一層再給 LLM"
+      }
+    },
+    {
+      "name": "conflicts",
+      "category": "conflict",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_ids": {
+            "type": "array",
+            "description": "Users"
+          },
+          "start": {
+            "type": "string",
+            "description": "Window start"
+          },
+          "end": {
+            "type": "string",
+            "description": "Window end (exclusive)"
+          }
+        },
+        "required": [
+          "user_ids",
+          "start",
+          "end"
+        ]
+      },
+      "llm": {
+        "description": "Time conflicts among the given users' items.",
+        "returns": "array of conflict"
+      },
+      "zh": {
+        "description": "找出時間衝突：兩件事時間重疊，而且有同一個人要參加。\n兩件事時間重疊但參加的人完全不同，不算衝突。用「掃描線」的方式找：照開始時間排好，只跟還沒結束的比，不用每兩件都比一次。",
+        "params": {
+          "user_ids": "要檢查的人",
+          "start": "從什麼時候開始算，\"YYYY-MM-DD HH:MM\" 或 \"YYYY-MM-DD\"",
+          "end": "算到什麼時候 (不含)，格式同上"
+        },
+        "returns": "[{\"first\": \"a3\", \"second\": \"a9\", \"users\": [\"u002\"], \"start\": \"2026-12-08 10:00\", \"end\": \"2026-12-08 11:00\"}]；start、end 是重疊的那一段",
+        "errors": [],
+        "steps": [
+          "每個人的事情收進 items，people 記「每件事這些人裡有誰參加」",
+          "全部展開成時段，照開始時間排序",
+          "一段一段看：先把 active 裡已經結束的拿掉，剩下的都跟這段重疊",
+          "重疊的兩段，`people[a] & people[b]` 有共同的人才算衝突，記下重疊的時間",
+          "用 (兩件事的 ID, 重疊開始時間) 當 key 去掉重複"
+        ],
+        "notes": [],
+        "expose_reason": "程式內部用的計算，MCP 的工具 (例如找空閒時間) 會包一層再給 LLM"
+      }
+    },
+    {
+      "name": "group_conflicts",
+      "category": "conflict",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          },
+          "start": {
+            "type": "string",
+            "description": "Window start"
+          },
+          "end": {
+            "type": "string",
+            "description": "Window end (exclusive)"
+          }
+        },
+        "required": [
+          "group_id",
+          "start",
+          "end"
+        ]
+      },
+      "llm": {
+        "description": "Conflicts to mark on a group calendar (at least one item belongs to the group).",
+        "returns": "array of conflict"
+      },
+      "zh": {
+        "description": "小組行事曆要標出來的衝突。\n至少有一件是這組的事才算：例如小組會議撞到組員自己的私事、或兩件小組的事撞到同一個人。組員兩件私事互撞不算，那是他自己行事曆的事。",
+        "params": {
+          "group_id": "小組 ID，例如 \"g001\"",
+          "start": "從什麼時候開始算，\"YYYY-MM-DD HH:MM\" 或 \"YYYY-MM-DD\"",
+          "end": "算到什麼時候 (不含)，格式同上"
+        },
+        "returns": "跟 conflicts 一樣的 list",
+        "errors": [
+          {
+            "status": 404,
+            "when": "找不到小組"
+          }
+        ],
+        "steps": [
+          "`database.assignments_of_group` 拿這組的事情 ID",
+          "組員和教授一起交給 `conflicts`",
+          "只留至少一件是這組的"
+        ],
+        "notes": [],
+        "expose_reason": "程式內部用的計算，MCP 的工具 (例如找空閒時間) 會包一層再給 LLM"
+      }
+    },
+    {
+      "name": "upcoming",
+      "category": "upcoming",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "description": "User ID"
+          },
+          "now": {
+            "type": "string",
+            "description": "Current time"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Max items"
+          },
+          "days": {
+            "type": "integer",
+            "description": "Look ahead days"
+          }
+        },
+        "required": [
+          "user_id"
+        ]
+      },
+      "llm": {
+        "description": "A user's next items, at most 10 (for the home page).",
+        "returns": "array of item"
+      },
+      "zh": {
+        "description": "這個人接下來的事，最多 10 筆，首頁用。\n有時段的行程 (重複的會展開)，加上還沒完成、期限還沒過的工作，混在一起照時間排序。正在進行中的也算。",
+        "params": {
+          "user_id": "使用者 ID，例如 \"u002\"",
+          "now": "現在時間，不給就用電腦的時間 (測試時可以指定)",
+          "limit": "最多幾筆，預設 10",
+          "days": "往後看幾天，預設 30"
+        },
+        "returns": "事情的 list，每筆多了 when (排序用的時間) 和 type (event 有時段 / due 只有期限)，例如 [{\"title\": \"小組會議\", \"when\": \"2026-12-08 10:00\", \"type\": \"event\", ...}, {\"title\": \"交第 2 章\", \"when\": \"2026-12-10 23:59\", \"type\": \"due\", ...}]",
+        "errors": [],
+        "steps": [
+          "沒給 now 就用現在時間，範圍是 now 到 now + days 天",
+          "有 start、end 的：用 `expand` 展開這段時間的每一次，type 是 event",
+          "只有 due 的：狀態不是 approved / done、期限在範圍裡才列，when 用那天 23:59 (排在當天的行程後面)，type 是 due",
+          "照 when 排序，取前 limit 筆"
+        ],
+        "notes": [],
+        "expose_reason": "程式內部用的計算，MCP 的工具 (例如找空閒時間) 會包一層再給 LLM"
+      }
+    },
+    {
+      "name": "find_periods",
+      "category": "time",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "User's words"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "llm": {
+        "description": "Time-of-day words in the text (morning, noon, afternoon, evening) in order.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "找原話裡的時段字 (早上、上午、中午、下午、晚上)，照出現順序。",
+        "params": {
+          "text": "使用者的原話"
+        },
+        "returns": "時段字清單",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "period_range",
+      "category": "time",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "day": {
+            "type": "string",
+            "description": "Day YYYY-MM-DD (a time is ignored)"
+          },
+          "first": {
+            "type": "string",
+            "description": "First time-of-day word"
+          },
+          "last": {
+            "type": "boolean",
+            "description": "Last time-of-day word, or same as first"
+          }
+        },
+        "required": [
+          "day",
+          "first"
+        ]
+      },
+      "llm": {
+        "description": "Start and end of the default range on a day; 24:00 becomes next day 00:00.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "某一天從 first 時段開始到 last 時段結束的時間 (預設時段 PERIODS)。\n24:00 存成隔天 00:00；last 比 first 早就只用 first。",
+        "params": {
+          "day": "哪一天 YYYY-MM-DD (有時間也只看日期)",
+          "first": "開始的時段字，例如 早上",
+          "last": "結束的時段字；沒給就跟 first 一樣"
+        },
+        "returns": "(start, end) 字串",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "clock",
+      "category": "time",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "start": {
+            "type": "string",
+            "description": "Start YYYY-MM-DD HH:MM"
+          },
+          "end": {
+            "type": "string",
+            "description": "End time YYYY-MM-DD HH:MM"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ]
+      },
+      "llm": {
+        "description": "Time range text like 12:00~13:30 (next-day 00:00 shown as 24:00).",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "顯示用的時間範圍，例如 12:00~13:30；結束在隔天 00:00 時顯示 24:00。",
+        "params": {
+          "start": "開始 YYYY-MM-DD HH:MM",
+          "end": "結束時間 YYYY-MM-DD HH:MM"
+        },
+        "returns": "例如 \"19:30~24:00\"",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "period_hours",
+      "category": "time",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "first": {
+            "type": "string",
+            "description": "First time-of-day word"
+          },
+          "last": {
+            "type": "boolean",
+            "description": "Last time-of-day word, or same as first"
+          }
+        },
+        "required": [
+          "first"
+        ]
+      },
+      "llm": {
+        "description": "HH:MM range from the first to the last time-of-day word.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "從 first 時段開始到 last 時段結束的 (HH:MM, HH:MM)；last 比 first 早就只用 first。",
+        "params": {
+          "first": "開始的時段字，例如 早上",
+          "last": "結束的時段字；沒給就跟 first 一樣"
+        },
+        "returns": "(開始, 結束)，例如 (\"13:30\", \"18:00\")",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "at_clock",
+      "category": "time",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "day": {
+            "type": "string",
+            "description": "Day YYYY-MM-DD (a time is ignored)"
+          },
+          "hm": {
+            "type": "string",
+            "description": "Time HH:MM (24:00 allowed)"
+          }
+        },
+        "required": [
+          "day",
+          "hm"
+        ]
+      },
+      "llm": {
+        "description": "Datetime of HH:MM on a day; 24:00 is next day 00:00.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "某一天的 HH:MM 變成 datetime；\"24:00\" 是隔天 00:00。",
+        "params": {
+          "day": "哪一天 YYYY-MM-DD (有時間也只看日期)",
+          "hm": "時間 HH:MM (可以是 24:00)"
+        },
+        "returns": "datetime",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "not_past",
+      "category": "free",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "slots": {
+            "type": "array",
+            "description": "Free slots"
+          },
+          "min_minutes": {
+            "type": "integer",
+            "description": "Shortest slot in minutes"
+          },
+          "now": {
+            "type": "string",
+            "description": "Current time (for tests)"
+          }
+        },
+        "required": [
+          "slots"
+        ]
+      },
+      "llm": {
+        "description": "Drop past free slots; today's start from now.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "已經過去的空閒時段不列；今天的從現在開始算 (取整到 10 分鐘)。",
+        "params": {
+          "slots": "空閒時段 [{start, end, minutes}]",
+          "min_minutes": "至少幾分鐘才列",
+          "now": "現在時間 (測試用，沒給用現在)"
+        },
+        "returns": "空閒時段",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "busy_complement",
+      "category": "free",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "free": {
+            "type": "array",
+            "description": "Free ranges [(HH:MM, HH:MM)]"
+          },
+          "day_start": {
+            "type": "string",
+            "description": "Day start HH:MM"
+          },
+          "day_end": {
+            "type": "string",
+            "description": "Day end HH:MM (24:00 allowed)"
+          }
+        },
+        "required": [
+          "free"
+        ]
+      },
+      "llm": {
+        "description": "Busy ranges of a day outside the free ranges.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "一天 day_start~day_end 扣掉有空的時段，剩下的就是沒空的時段 (「只有下午有空」用)。",
+        "params": {
+          "free": "有空的時段 [(HH:MM, HH:MM)]",
+          "day_start": "一天從幾點算",
+          "day_end": "一天算到幾點 (可以 24:00)"
+        },
+        "returns": "[(HH:MM, HH:MM)]",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% set section = 'assistant' %}
+{% block title %}AI 助理{% endblock %}
+{% block content %}
+{% if warning %}<div class="alert alert-warning">{{ warning }}</div>{% endif %}
+<div class="row g-4">
+  <div class="col-lg-8">
+    <div class="chat-wrap">
+      <div id="chat-log" class="chat-log card card-body mb-3" aria-live="polite">
+        <div class="chat-empty section-note" id="chat-empty">
+          <p class="mb-2">可以這樣說：</p>
+          <ul class="mb-0">
+            <li>我明天中午和小華去露易莎討論</li>
+            <li>組員明天下午什麼時候都有空</li>
+            <li>下禮拜三前讓小美交出簡報</li>
+            <li>我剛剛和小華討論了專題大綱，決定分三章</li>
+          </ul>
+        </div>
+      </div>
+      <div id="question-box" class="alert alert-info d-none">
+        <pre id="question-text" class="mb-2"></pre>
+        <form id="answer-form" class="d-flex gap-2" data-no-confirm>
+          <label class="visually-hidden" for="answer-input">回答</label>
+          <input id="answer-input" class="form-control" autocomplete="off">
+          <button class="btn btn-primary text-nowrap">回答</button>
+          <button type="button" class="btn btn-outline-secondary text-nowrap" id="cancel-btn">取消</button>
+        </form>
+      </div>
+      <form id="chat-form" class="d-flex gap-2 mb-2" data-no-confirm>
+        <label class="visually-hidden" for="chat-input">輸入指令</label>
+        <input id="chat-input" class="form-control" placeholder="例如：我明天中午和小華去露易莎討論" autocomplete="off" {{ 'disabled' if warning }}>
+        <button class="btn btn-primary px-4 text-nowrap" {{ 'disabled' if warning }}>送出</button>
+      </form>
+      <p class="section-note mb-0">AI 要寫入資料前，會先列出要做的事和相關的人，回答 y 或「同意」才會執行。</p>
+    </div>
+  </div>
+
+  <div class="col-lg-4">
+    <div class="card mb-3">
+      <div class="card-header d-flex">驗證流程 <span class="ms-auto fw-normal">Multi-Agent Verification</span></div>
+      <ol class="pipeline" id="pipeline">
+        <li data-match="檢查輸入"><span class="step-no">1</span><span><span class="step-name">輸入檢查</span><span class="step-agent">write_guard</span></span><span class="step-state">待執行</span></li>
+        <li data-match="name_mask"><span class="step-no">2</span><span><span class="step-name">姓名換代號</span><span class="step-agent">name_mask</span></span><span class="step-state">待執行</span></li>
+        <li data-match="LLM 選工具"><span class="step-no">3</span><span><span class="step-name">LLM 選擇工具</span><span class="step-agent">Proposer</span></span><span class="step-state">待執行</span></li>
+        <li data-match="precheck"><span class="step-no">4</span><span><span class="step-name">呼叫前檢查</span><span class="step-agent">precheck</span></span><span class="step-state">待執行</span></li>
+        <li data-match="寫入保護"><span class="step-no">5</span><span><span class="step-name">寫入保護</span><span class="step-agent">write_guard</span></span><span class="step-state">待執行</span></li>
+        <li data-match="執行 "><span class="step-no">6</span><span><span class="step-name">執行 MCP 工具</span><span class="step-agent">MCP Server</span></span><span class="step-state">待執行</span></li>
+        <li data-match="postcheck"><span class="step-no">7</span><span><span class="step-name">執行後檢查</span><span class="step-agent">postcheck</span></span><span class="step-state">待執行</span></li>
+      </ol>
+    </div>
+    <div class="console card">
+      <div class="card-header py-2">Console</div>
+      <pre id="console" class="console-body mb-0"></pre>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+window.MCP_URLS = {send: "{{ url_for('mcp.send') }}", poll: "{{ url_for('mcp.poll') }}", answer: "{{ url_for('mcp.answer') }}"};
+</script>
+<script src="{{ url_for('static', filename='js/mcp.js') }}"></script>
+{% endblock %}

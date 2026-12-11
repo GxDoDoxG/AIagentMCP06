@@ -1,0 +1,46 @@
+{
+  "module": "mcp_router.py",
+  "llm": {
+    "description": "Connect to every server in SERVERS and build the tool to session table."
+  },
+  "zh": {
+    "description": "連上 SERVERS 裡的每個 server，做「工具名稱 → session」的路由表和給 LLM 的工具清單。",
+    "details": []
+  },
+  "functions": [
+    {
+      "name": "connect_mcp_servers",
+      "category": "client",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "stack": {
+            "type": "object",
+            "description": "AsyncExitStack that keeps connections open"
+          }
+        },
+        "required": [
+          "stack"
+        ]
+      },
+      "llm": {
+        "description": "Start and connect all servers; return routes, tools, has_assign.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "啟動並連上全部 server；工具名稱重複會丟錯誤。",
+        "params": {
+          "stack": "AsyncExitStack，讓連線一直開著"
+        },
+        "returns": "(routes, llm_tools, has_assign)",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

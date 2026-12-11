@@ -1,0 +1,96 @@
+{
+  "module": "routes_judgement.py",
+  "llm": {
+    "description": "Routes: one merged page for conflicts and anonymous complaints (form + expandable case list), handling."
+  },
+  "zh": {
+    "description": "衝突與反映的路由：原本的「衝突處理」和「匿名反映」合併成一頁 (/complaint)。\n左邊匿名反映表單；右邊「我提過的」與「交給我處理的」，每筆可展開看案件資訊與處理。\n打開頁面時先檢查放太久沒處理的，自動轉給教授。",
+    "details": []
+  },
+  "functions": [
+    {
+      "name": "judgement",
+      "category": "route",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Old URL; redirects to the merged complaint page.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "舊網址，導到合併後的衝突與反映頁 (/complaint)。",
+        "params": {},
+        "returns": "導向",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "handle",
+      "category": "route",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "jid": {
+            "type": "string",
+            "description": "Judgement ID"
+          }
+        },
+        "required": [
+          "jid"
+        ]
+      },
+      "llm": {
+        "description": "Handle one: status, result, escalate.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "處理：改狀態、寫結果、轉給教授 (account.handle_judgement)。",
+        "params": {
+          "jid": "衝突 / 反映 ID (網址裡的)"
+        },
+        "returns": "導向合併頁，並展開剛處理的那一筆",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "complaint",
+      "category": "route",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Merged page: anonymous complaint form, my complaints, and cases I can handle (expandable).",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "衝突與反映合併頁：匿名反映 (complaints.submit)；右邊列出我提過的、交給我處理的，每筆可展開看案件資訊並處理。",
+        "params": {},
+        "returns": "網頁或導向",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}
