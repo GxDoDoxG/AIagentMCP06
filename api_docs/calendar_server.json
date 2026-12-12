@@ -1,0 +1,237 @@
+{
+  "module": "calendar_server.py",
+  "llm": {
+    "description": "Calendar agent server: busy times, events with people, group free time, my schedule.",
+    "internal": {
+      "_who": "Logged-in user or error.",
+      "_clock_arg": "Check an HH:MM argument (24:00 allowed) or use the default.",
+      "_overlaps": "Whether an item overlaps a daily time range in some days.",
+      "_time": "Normalize a time from the LLM, or None.",
+      "_repeat": "Check and clean a repeat rule.",
+      "_line": "One line for an item."
+    }
+  },
+  "zh": {
+    "description": "行事曆 Agent 的 MCP server：登記沒空、排行程、找整組有空的時間、查我的行程。\n時間計算用 schedule.py，權限用 account.py；會議結束後 3 天內要回報成果。",
+    "details": [
+      "「我這禮拜早上家裡有事都沒空」→ add_busy (每天重複到禮拜天)",
+      "「我明天中午和小華去露易莎討論」→ add_event (兩個人都綁上，kind 是 meeting)",
+      "「我這個月每個禮拜只有下午有空」→ set_available；「刪掉我下禮拜三早上的沒空」→ delete_schedule",
+      "「組員什麼時候都有空」「明天下午大家什麼時候有空」→ find_free_time (只看下午 13:30~18:00)；「我這禮拜有哪些事」→ my_schedule (最多 10 筆)"
+    ],
+    "internal": {
+      "_who": "登入的人；沒登入丟錯誤",
+      "_clock_arg": "檢查 LLM 給的 HH:MM (可以是 24:00)；nothing 用預設",
+      "_overlaps": "這件事在這幾天裡有沒有一次跟每天的時段重疊",
+      "_time": "LLM 給的時間整理成 YYYY-MM-DD HH:MM；nothing 回傳 None",
+      "_repeat": "檢查並整理重複規則",
+      "_line": "一件事排成一行"
+    }
+  },
+  "functions": [
+    {
+      "name": "add_busy",
+      "category": "tool",
+      "writes": true,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Record busy times (maybe repeating) for the user.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "登記自己沒空的時段，可以每天或每週重複；組員只會看到「忙碌」。\n權限：要登入 (chat_service 傳 _actor)；資料透過 database 和 account 的 API",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "add_event",
+      "category": "tool",
+      "writes": true,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Add an event or meeting with other members.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "排行程，參加的人都綁上；會議會設 3 天回報期限，有時間衝突會提醒。\n管理員不是組員：不會把自己加進參加的人，只幫組員排。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "find_free_time",
+      "category": "tool",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Find times when the whole group (and teacher) is free, optionally only in a time of day.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "找整組 (可以加教授) 都有空的時段，最多列 10 個；私事只算忙碌，已經過去的時段不列。\n可以只看某個時段：from_time、to_time (例如「明天下午」= 13:30~18:00，chat_service 會依原話自動填)。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "set_available",
+      "category": "tool",
+      "writes": true,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Record busy times for every time except the given free ranges.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "只有某些時段有空：一天 07:00~24:00 裡其他時間登記「沒空」(每天或平日重複到結束日期)。\n組員看到的是「沒空」，看不到原因。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "delete_schedule",
+      "category": "tool",
+      "writes": true,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Delete the user's items in a date range (splits repeating ones).",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "刪掉這段日期 (可以只看某個時段) 的事；重複的只刪這段，前後各自變成一串。\n組長、教授排的事組員不能刪。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "my_schedule",
+      "category": "tool",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "List the user's upcoming items (max 10) and the total.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "列出我接下來的事 (最多 10 筆) 和總共幾件，還有沒回報成果的會議。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    }
+  ]
+}

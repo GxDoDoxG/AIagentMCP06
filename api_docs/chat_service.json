@@ -1,0 +1,550 @@
+{
+  "module": "chat_service.py",
+  "llm": {
+    "description": "New chat entry: same flow as team_client plus login, groups, name codes and step-by-step progress.",
+    "internal": {}
+  },
+  "zh": {
+    "description": "聊天入口 (新)：流程跟 team_client.py 一樣，多了登入、小組、名字換代號、每一步的進度。\nteam_client.py 不動；用的都是組員原本的函式 (write_guard、precheck、postcheck、client_prompts、mcp_router)。送給 LLM 的原話和團隊資料都先把名字換成代號，LLM 填的參數先檢查再換回名字給 server。之後網頁也用它。",
+    "details": [
+      "流程：檢查輸入 → 名字換代號 → LLM 選工具 → 檢查代號、換回名字 → precheck → write_guard → 執行 (加上 _group_id、_actor) → postcheck → 紀錄",
+      "還沒有帳號時先跑 python setup_group.py (或 --demo)；登入時直接按 Enter 就不登入、不換代號，server 用預設那組",
+      "show、ask 可以換：命令列用 print、input，網頁可以換成自己的",
+      "連線前呼叫 new_tools.register (加新的 server 和工具)，系統提示後面接 new_tools.routing_text；server 的進度通知即時印出 (progress_callback)",
+      "網頁 (routes_mcp) 用 ChatService(..., web=True)：寫入前的預覽放進問題裡；小組沒有教授不能聊天；換組長按 y 後還要從清單再選一次 (new_tools.second_confirm)"
+    ],
+    "internal": {}
+  },
+  "functions": [
+    {
+      "name": "ChatService",
+      "category": "flow",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "description": "Logged-in user"
+          },
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          },
+          "show": {
+            "type": "object",
+            "description": "How to print progress"
+          },
+          "ask": {
+            "type": "object",
+            "description": "How to ask the user"
+          }
+        },
+        "required": []
+      },
+      "llm": {
+        "description": "Create the chat service for a user and group.",
+        "returns": "ChatService"
+      },
+      "zh": {
+        "description": "建立聊天服務：記住是誰、哪一組、怎麼印進度、怎麼問使用者。\n命令列用 print 和 input；網頁可以傳自己的函式進來。",
+        "params": {
+          "user_id": "登入的人 (可以不給)",
+          "group_id": "小組 ID，例如 \"g001\"",
+          "show": "怎麼印進度，預設 print",
+          "ask": "要問使用者時怎麼問，預設 input"
+        },
+        "returns": "ChatService 物件",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "ChatService.connect",
+      "category": "flow",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "stack": {
+            "type": "object",
+            "description": "AsyncExitStack"
+          }
+        },
+        "required": [
+          "stack"
+        ]
+      },
+      "llm": {
+        "description": "Connect to all MCP servers through mcp_router.",
+        "returns": "array of tool names"
+      },
+      "zh": {
+        "description": "連上所有 MCP server (用組員的 mcp_router.connect_mcp_servers)。",
+        "params": {
+          "stack": "AsyncExitStack，關掉時一起關連線"
+        },
+        "returns": "所有工具的名稱",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "ChatService.step",
+      "category": "flow",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "steps": {
+            "type": "array",
+            "description": "Steps so far"
+          },
+          "name": {
+            "type": "string",
+            "description": "Step name"
+          },
+          "started": {
+            "type": "number",
+            "description": "Start time"
+          },
+          "detail": {
+            "type": "string",
+            "description": "Detail"
+          }
+        },
+        "required": [
+          "steps",
+          "name",
+          "started"
+        ]
+      },
+      "llm": {
+        "description": "Record and print one step with its time.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "記一步並印出來，例如「[3] LLM 選工具 (1.25 秒)：add_task」。\n使用者看得到現在跑到哪、用了什麼工具、花了多久。",
+        "params": {
+          "steps": "目前的步驟 list",
+          "name": "這一步的名稱",
+          "started": "開始的時間 (perf_counter)",
+          "detail": "補充說明"
+        },
+        "returns": "沒有回傳值",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "ChatService.uses_database",
+      "category": "flow",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Whether a group was chosen (then names are coded and the group is sent to servers).",
+        "returns": "boolean"
+      },
+      "zh": {
+        "description": "有沒有選小組。\n有的話才換代號、才在參數加 _group_id；沒登入時 server 用預設那組。",
+        "params": {},
+        "returns": "True / False",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "ChatService.prompt",
+      "category": "flow",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_input": {
+            "type": "string",
+            "description": "User message"
+          }
+        },
+        "required": [
+          "user_input"
+        ]
+      },
+      "llm": {
+        "description": "System prompt from client_prompts, with this chat's group as the team data.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "系統提示：用組員的 system_prompt；database 模式把裡面的團隊資料換成「這次聊天的這組」。\nsystem_prompt 拿的是預設那組，有好幾組時可能不是這組，所以用 state_of_group 拿這組的資料換進去。",
+        "params": {
+          "user_input": "使用者說的話"
+        },
+        "returns": "系統提示文字",
+        "errors": [],
+        "steps": [
+          "`system_prompt(has_assign, user_input)`",
+          "database 模式：`common.format_project_context(state_of_group(這組))` 排版，換掉 <project_state_data> 那段"
+        ],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "ChatService.handle",
+      "category": "flow",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_input": {
+            "type": "string",
+            "description": "User message"
+          }
+        },
+        "required": [
+          "user_input"
+        ]
+      },
+      "llm": {
+        "description": "Handle one user message and return the results.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "處理一句話。\n先檢查輸入 (提示注入)，名字換代號 (同名的會先問)，交給 LLM 選工具，每個工具交給 run_tool；LLM 沒選工具就把它的話換回名字。",
+        "params": {
+          "user_input": "使用者說的話"
+        },
+        "returns": "{\"reply\": 要給使用者看的話, \"results\": [每個工具的結果], \"steps\": [每一步和秒數], \"notes\": [例如「林大同 不在這組」]}",
+        "errors": [],
+        "steps": [
+          "check_user_input：有提示注入就擋下來",
+          "name_table 做名單；有同名的人就先問是哪一位；提到別組的人記進 notes",
+          "mask 原話；系統提示 (prompt) 裡的團隊資料也 mask",
+          "呼叫 LLM (tools 是所有 server 的工具)",
+          "沒選工具 → 回 NOT_SUPPORTED，附上 LLM 原本的話 (換回名字)",
+          "有選 → 每個工具呼叫 run_tool"
+        ],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "ChatService.run_tool",
+      "category": "flow",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tc": {
+            "type": "object",
+            "description": "Tool call from the LLM"
+          },
+          "user_input": {
+            "type": "string",
+            "description": "Original message"
+          },
+          "masked": {
+            "type": "string",
+            "description": "Message with codes"
+          },
+          "table": {
+            "type": "object",
+            "description": "Name table"
+          },
+          "steps": {
+            "type": "array",
+            "description": "Steps so far"
+          }
+        },
+        "required": [
+          "tc",
+          "user_input",
+          "masked",
+          "table",
+          "steps"
+        ]
+      },
+      "llm": {
+        "description": "Run one tool call: check codes, decode names, precheck, write_guard, call, postcheck, log.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "執行一個工具呼叫。\n先 check_codes (LLM 編的代號不執行)，unmask_data 換回名字 (現在的 server 收名字)，再照 team_client 的順序：precheck、write_guard、執行、postcheck、紀錄。執行時參數多加 _group_id、_actor。\nprecheck 前先用 new_tools.fill_periods 把「早上、中午…」換成預設時段；precheck 問時間時回答「中午」也看得懂 (with_clock)，回答後再換一次。",
+        "params": {
+          "tc": "LLM 的一個工具呼叫",
+          "user_input": "原話",
+          "masked": "換成代號的原話",
+          "table": "名單 (沒有就是 None)",
+          "steps": "目前的步驟"
+        },
+        "returns": "{\"tool\", \"status\", \"header\", \"display\", \"warnings\", \"summary\", \"format_problems\"}",
+        "errors": [],
+        "steps": [
+          "找到工具在哪個 server",
+          "check_codes 有不在這組的代號 → 不執行",
+          "unmask_data 把代號換回名字",
+          "run_precheck (ask、show 用 ChatService 的；known_names 傳這組的名單)",
+          "guard_tool_call (要確認時用 ask 問)",
+          "database 模式加上 _group_id、_actor，call_tool；server 回錯誤就回 >A< 執行失敗",
+          "run_postcheck；查進度時把資料 mask 後交給 summarize 寫摘要，再換回名字",
+          "log_run 寫紀錄"
+        ],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "format_result",
+      "category": "display",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "description": "Result of handle"
+          }
+        },
+        "required": [
+          "result"
+        ]
+      },
+      "llm": {
+        "description": "Format the result of handle for the command line.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "把 handle 的結果排成給人看的文字 (跟 team_client 印的一樣)。",
+        "params": {
+          "result": "handle 的結果"
+        },
+        "returns": "文字",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "login_cli",
+      "category": "cli",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Log in and choose a group on the command line.",
+        "returns": "(user_id, group_id)"
+      },
+      "zh": {
+        "description": "命令列登入、選小組。\n問帳號密碼 (最多 3 次)，有好幾組就讓你選；直接按 Enter 就不登入。一個帳號都沒有時，請你先跑 setup_group.py。",
+        "params": {},
+        "returns": "(user_id, group_id)；不登入就是 (None, None)",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "main",
+      "category": "cli",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Command line chat loop.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "指令：python chat_service.py。\n登入 → 連 server → 一直問，輸入 exit 離開。",
+        "params": {},
+        "returns": "無",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "ChatService.log",
+      "category": "log",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "env": {
+            "type": "object",
+            "description": "Result envelope"
+          },
+          "user_input": {
+            "type": "string",
+            "description": "What the user typed"
+          },
+          "masked": {
+            "type": "string",
+            "description": "User input with codes"
+          },
+          "table": {
+            "type": "object",
+            "description": "Name table from name_mask"
+          }
+        },
+        "required": [
+          "env",
+          "user_input",
+          "masked",
+          "table"
+        ]
+      },
+      "llm": {
+        "description": "Write the run log with names replaced by codes.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "寫執行紀錄 (AGENT_RUNS_LOG=1 才寫)；有代號表時名字換成代號，紀錄裡不留真名。",
+        "params": {
+          "env": "信封",
+          "user_input": "使用者的原話",
+          "masked": "名字換成代號的原話",
+          "table": "name_mask 的代號表"
+        },
+        "returns": "沒有回傳值",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "ChatService.usage",
+      "category": "log",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string",
+            "description": "Tool name"
+          },
+          "status": {
+            "type": "string",
+            "description": "Tool status"
+          },
+          "started": {
+            "type": "number",
+            "description": "Start time (perf_counter)"
+          }
+        },
+        "required": [
+          "tool",
+          "status",
+          "started"
+        ]
+      },
+      "llm": {
+        "description": "Record tool usage of the logged-in user in the database.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "登入的人每次用工具都記到 database 的使用紀錄 (誰、哪個工具、成功沒、多久)。",
+        "params": {
+          "tool": "工具名稱",
+          "status": "工具結果的 status",
+          "started": "開始時間 (perf_counter)"
+        },
+        "returns": "沒有回傳值",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "ChatService.guard",
+      "category": "check",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Name as written"
+          },
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          },
+          "user_input": {
+            "type": "string",
+            "description": "What the user typed"
+          }
+        },
+        "required": [
+          "name",
+          "args",
+          "user_input"
+        ]
+      },
+      "llm": {
+        "description": "Write guard with a user-facing question (checks still by write_guard).",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "寫入保護：檢查還是交給組員的 write_guard，但問使用者的話換成看得懂的 (confirm_text)，回答「同意」也可以。\n會被擋下來的 (提示注入、只是打招呼、嚴格模式有提醒) 直接交給 write_guard。",
+        "params": {
+          "name": "使用者寫的名字",
+          "args": "LLM 傳進工具的參數 (dict)",
+          "user_input": "使用者的原話"
+        },
+        "returns": "GuardDecision",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

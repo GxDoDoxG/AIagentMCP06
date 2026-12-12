@@ -1,0 +1,323 @@
+{
+  "module": "routes_group.py",
+  "llm": {
+    "description": "Routes: create group, team page, announcements, member management, nudge."
+  },
+  "zh": {
+    "description": "建立小組、小組頁 (公告、會議紀錄、貢獻度、工作狀態)、組員管理、催促的路由。",
+    "details": []
+  },
+  "functions": [
+    {
+      "name": "new_group",
+      "category": "route",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Create a group (creator is leader, needs a teacher).",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "建立小組：建立的學生是組長，一定要選教授 (account.create_group)。",
+        "params": {},
+        "returns": "網頁或導向",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "team",
+      "category": "route",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Team page with announcements, meetings, contribution and tasks.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "小組頁：基本資訊、公告 (篩選身分、日期)、近期會議、貢獻度百分比、工作狀態。",
+        "params": {},
+        "returns": "網頁",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "post_announcement",
+      "category": "route",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Post an announcement.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "發公告 (組長、組員、教授都可以)。",
+        "params": {},
+        "returns": "導向",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "delete_announcement",
+      "category": "route",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "pid": {
+            "type": "string",
+            "description": "Announcement ID"
+          }
+        },
+        "required": [
+          "pid"
+        ]
+      },
+      "llm": {
+        "description": "Delete an announcement.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "刪公告 (發的人、組長、教授)。",
+        "params": {
+          "pid": "公告 ID (網址裡的)"
+        },
+        "returns": "導向",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "members",
+      "category": "route",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Member management page.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "組員管理頁：按鈕依 account.can 出現。",
+        "params": {},
+        "returns": "網頁",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "add_member",
+      "category": "route",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Add a member by account name.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "用帳號名加組員 (account.add_member_by_account)。",
+        "params": {},
+        "returns": "導向",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "remove_member",
+      "category": "route",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "uid": {
+            "type": "string",
+            "description": "User ID"
+          }
+        },
+        "required": [
+          "uid"
+        ]
+      },
+      "llm": {
+        "description": "Remove a member or leave the group.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "移出組員或自己離開。",
+        "params": {
+          "uid": "使用者 ID"
+        },
+        "returns": "導向",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "member_info",
+      "category": "route",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "uid": {
+            "type": "string",
+            "description": "User ID"
+          }
+        },
+        "required": [
+          "uid"
+        ]
+      },
+      "llm": {
+        "description": "Update skills and weekly hours.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "改技能、每週時數 (組長或本人)。",
+        "params": {
+          "uid": "使用者 ID"
+        },
+        "returns": "導向",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "change_leader",
+      "category": "route",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Change the leader from the member list.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "換組長 (從組員清單選)。",
+        "params": {},
+        "returns": "導向",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "set_faculty",
+      "category": "route",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Set the teachers (at least one).",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "改指導教授 (選單複選，至少一位)。",
+        "params": {},
+        "returns": "導向",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "nudge",
+      "category": "route",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "uid": {
+            "type": "string",
+            "description": "User ID"
+          }
+        },
+        "required": [
+          "uid"
+        ]
+      },
+      "llm": {
+        "description": "Nudge a member (or ask the leader).",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "催促 (reminders.nudge)。",
+        "params": {
+          "uid": "使用者 ID"
+        },
+        "returns": "導向",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

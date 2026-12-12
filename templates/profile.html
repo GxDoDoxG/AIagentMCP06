@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}個人設定{% endblock %}
+{% block content %}
+<div class="row g-3">
+  <div class="col-md-5">
+    <div class="card card-body">
+      <h5>{{ user.account }} ({{ user.name }})</h5>
+      <p class="text-muted small mb-0">身分：{{ {'student': '學生', 'teacher': '老師', 'admin': '管理員'}[user.role] }}</p>
+    </div>
+    <form method="post" class="card card-body mt-3" data-confirm="確定要改密碼嗎？">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <h6>改密碼</h6>
+      <input class="form-control mb-2" type="password" name="old_password" placeholder="舊密碼" required>
+      <input class="form-control mb-2" type="password" name="new_password" placeholder="新密碼 (至少 6 個字)" minlength="6" required>
+      <input class="form-control mb-2" type="password" name="new_password2" placeholder="再輸入一次新密碼" minlength="6" required>
+      <button class="btn btn-primary">改密碼</button>
+    </form>
+  </div>
+  <div class="col-md-7">
+    <div class="card">
+      <div class="card-header">我的小組</div>
+      <ul class="list-group list-group-flush">
+        {% for g in groups %}
+        <li class="list-group-item d-flex align-items-center">
+          <span>{{ g.name }}</span>
+          <form method="post" action="{{ url_for('auth.select_group') }}" class="ms-auto" data-no-confirm>
+            <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="group_id" value="{{ g.id }}">
+            <button class="btn btn-sm btn-outline-primary" {{ 'disabled' if current_group and current_group.id == g.id }}>
+              {{ '現在的小組' if current_group and current_group.id == g.id else '換到這組' }}</button>
+          </form>
+        </li>
+        {% else %}<li class="list-group-item text-muted">還沒有小組</li>{% endfor %}
+      </ul>
+    </div>
+  </div>
+</div>
+{% endblock %}

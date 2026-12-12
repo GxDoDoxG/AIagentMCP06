@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% set section = 'team' %}{% set subtab = 'complaint' %}
+{% block title %}衝突與反映{% endblock %}
+
+{#- 右邊清單的一筆：收起時跟原本「我提過的」一樣一行；展開看案件資訊 (原本衝突處理頁的內容)，能處理的人在這裡處理 -#}
+{% macro case_item(r) %}
+{% set j = r.item %}
+<li class="list-group-item case-item" id="j-{{ j.id }}">
+  <details {{ 'open' if open_id == j.id }}>
+    <summary>{{ j.created_at }}：{% for t in j.targets or [] %}{{ name(t) }}{% if not loop.last %}、{% endif %}{% endfor %}
+      — {{ status_names.get(j.status, j.status) }}{% if j.result %}<br>結果：{{ j.result }}{% endif %}</summary>
+    <div class="case-body">
+      <div class="d-flex flex-wrap gap-1 align-items-baseline mb-1">
+        <b>{{ j.id }}</b>
+        <span class="badge text-bg-info">{{ category_names.get(j.category, j.category or j.topic) }}</span>
+        <span class="badge text-bg-secondary">{{ status_names.get(j.status, j.status) }}</span>
+        <span class="badge {{ 'text-bg-danger' if r.to_faculty else 'text-bg-light' }}">{{ '教授處理' if r.to_faculty else '組長處理' }}</span>
+        {% if r.mine %}<span class="badge text-bg-primary">我提的</span>{% endif %}
+      </div>
+      <div>{{ j.summary or j.topic }}</div>
+      {% if j.evidence %}<div>證據：{{ j.evidence }}</div>{% endif %}
+      {% if j.escalate_reasons %}<div class="text-danger">交給教授的原因：{{ j.escalate_reasons|join('；') }}</div>{% endif %}
+      {% if j.one_sided %}<div class="text-warning">這是單方說法，處理前請先聽被反映的人說明</div>{% endif %}
+      {% if j.records %}
+      <div class="text-muted mt-1">工作紀錄 (反映當時)：{% for uid, rec in j.records.items() %}<br>{{ record_line(uid, rec) }}{% endfor %}</div>
+      {% endif %}
+      {% if j.result %}<div class="mt-1">處理結果：{{ j.result }}</div>{% endif %}
+      {% if r.can_handle and j.status != 'closed' %}
+      <form method="post" action="{{ url_for('judgement.handle', jid=j.id) }}" class="mt-2 d-grid gap-2" data-confirm="確定要更新這筆嗎？">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <select class="form-select form-select-sm" name="status" aria-label="狀態">
+          {% for k, v in status_names.items() %}<option value="{{ k }}" {{ 'selected' if j.status == k }}>{{ v }}</option>{% endfor %}
+        </select>
+        <input class="form-control form-control-sm" name="result" value="{{ j.result or '' }}" placeholder="處理結果" aria-label="處理結果">
+        <div class="d-flex gap-2 align-items-center">
+          {% if not r.to_faculty %}<label class="small"><input type="checkbox" name="escalate" value="1"> 轉給教授</label>{% endif %}
+          <button class="btn btn-sm btn-primary ms-auto">更新</button>
+        </div>
+      </form>
+      {% endif %}
+    </div>
+  </details>
+</li>
+{% endmacro %}
+
+{% block content %}
+<div class="row g-3">
+  <div class="col-lg-7">
+    <h3 class="mb-3">反映問題 (匿名)</h3>
+    <form method="post" class="card card-body" data-confirm="確定要送出反映嗎？(誰都看不到是你提的)">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <label class="form-label">反映誰</label>
+      <div class="mb-2">
+        {% for p in targets %}
+        <label class="me-3"><input type="checkbox" class="form-check-input" name="targets" value="{{ p.account }}"> {{ p.label }}{% if p.id == leader %} [組長，會交給教授]{% endif %}</label>
+        {% else %}<span class="text-muted">這組沒有其他組員</span>{% endfor %}
+      </div>
+      <label class="form-label">類別</label>
+      <select class="form-select mb-2" name="category">
+        {% for k, v in category_names.items() %}<option value="{{ k }}">{{ v }}</option>{% endfor %}
+      </select>
+      <label class="form-label">發生什麼事</label>
+      <textarea class="form-control mb-2" name="summary" rows="3" required></textarea>
+      <label class="form-label">證據 (可以不填)</label>
+      <input class="form-control mb-2" name="evidence">
+      <label class="mb-3"><input type="checkbox" name="severe" value="1"> 情況嚴重 (人身攻擊、完全不參與、學術倫理)，直接交給教授</label>
+      <button class="btn btn-danger">送出</button>
+      <div class="form-text">同一個人被反映 3 次、反映組長、或情況嚴重，都會交給教授；其他交給組長。</div>
+    </form>
+  </div>
+  <div class="col-lg-5">
+    <h5 class="mb-3">我提過的</h5>
+    <ul class="list-group small">
+      {% for r in mine %}{{ case_item(r) }}
+      {% else %}<li class="list-group-item text-muted">沒有</li>{% endfor %}
+    </ul>
+
+    {% if others %}
+    <h5 class="mt-4 mb-1">交給我處理的</h5>
+    <p class="text-muted small mb-2">提出的人一律匿名；組長看不到反映自己的 (交給教授)；超過 7 天沒處理會自動轉給教授。</p>
+    <ul class="list-group small">
+      {% for r in others %}{{ case_item(r) }}{% endfor %}
+    </ul>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

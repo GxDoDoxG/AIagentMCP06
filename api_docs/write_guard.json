@@ -1,0 +1,277 @@
+{
+  "module": "write_guard.py",
+  "llm": {
+    "description": "Write guard: block prompt injection, check write intent, ask the user to confirm before writing.",
+    "internal": {
+      "IntentCheckResult": "Result of the write intent check: hard block or warnings.",
+      "GuardDecision": "Final decision: allowed, reason, envelope."
+    }
+  },
+  "zh": {
+    "description": "寫入保護：擋提示注入、確認使用者真的要改資料、寫入前要使用者確認。\n寫入型工具在 WRITE_TOOLS；新工具由 new_tools.register 加進去 (一樣會問確認)。",
+    "details": [
+      "check_user_input：呼叫 LLM 前檢查輸入",
+      "guard_tool_call：呼叫工具前檢查；WRITE_GUARD_MODE=strict 時有警告就直接擋"
+    ],
+    "internal": {
+      "IntentCheckResult": "寫入意圖檢查結果：直接擋的原因或提醒",
+      "GuardDecision": "最後決定：可不可以、原因、信封"
+    }
+  },
+  "functions": [
+    {
+      "name": "detect_prompt_injection",
+      "category": "check",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Text to search"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "llm": {
+        "description": "Reasons of prompt injection found in text.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "找文字裡的提示注入 (忽略規則、假裝系統…)，回傳原因清單。",
+        "params": {
+          "text": "要找的文字 (通常是原話)"
+        },
+        "returns": "原因清單",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "scan_object_for_injection",
+      "category": "check",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "obj": {
+            "type": "object",
+            "description": "Data to scan"
+          },
+          "path": {
+            "type": "string",
+            "description": "Where in the data"
+          }
+        },
+        "required": [
+          "obj"
+        ]
+      },
+      "llm": {
+        "description": "Scan every string in a dict or list for injection.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "遞迴掃 dict / list 裡的字串，防間接注入。",
+        "params": {
+          "obj": "要掃描的 dict / list / 字串",
+          "path": "目前掃到的位置 (錯誤訊息用)"
+        },
+        "returns": "原因清單",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "verify_write_intent",
+      "category": "check",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tool_name": {
+            "type": "string",
+            "description": "Tool name"
+          },
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          },
+          "user_input": {
+            "type": "string",
+            "description": "What the user typed"
+          }
+        },
+        "required": [
+          "tool_name",
+          "args",
+          "user_input"
+        ]
+      },
+      "llm": {
+        "description": "Check the user really asked to change data.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "確認原話真的要改資料：打招呼、指令列直接擋；像在問建議、名字不在原話就提醒。",
+        "params": {
+          "tool_name": "工具名稱，例如 add_task",
+          "args": "LLM 傳進工具的參數 (dict)",
+          "user_input": "使用者這次輸入的原話"
+        },
+        "returns": "IntentCheckResult",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "format_write_preview",
+      "category": "format",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tool_name": {
+            "type": "string",
+            "description": "Tool name"
+          },
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "tool_name",
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Preview text of the change before confirming.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "寫入前給使用者看的預覽：要改哪個檔、哪些參數。",
+        "params": {
+          "tool_name": "工具名稱，例如 add_task",
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "預覽文字",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "check_user_input",
+      "category": "check",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_input": {
+            "type": "string",
+            "description": "What the user typed"
+          },
+          "agent": {
+            "type": "string",
+            "description": "Agent name"
+          }
+        },
+        "required": [
+          "user_input"
+        ]
+      },
+      "llm": {
+        "description": "Check user input for injection before the LLM.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "呼叫 LLM 前檢查使用者輸入有沒有提示注入。",
+        "params": {
+          "user_input": "使用者這次輸入的原話",
+          "agent": "Agent 名稱：meeting、assign、progress、conflict…"
+        },
+        "returns": "GuardDecision",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "guard_tool_call",
+      "category": "check",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tool_name": {
+            "type": "string",
+            "description": "Tool name"
+          },
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          },
+          "user_input": {
+            "type": "string",
+            "description": "What the user typed"
+          },
+          "agent": {
+            "type": "string",
+            "description": "Agent name"
+          },
+          "input_fn": {
+            "type": "object",
+            "description": "Function to ask the user"
+          }
+        },
+        "required": [
+          "tool_name",
+          "args",
+          "user_input"
+        ]
+      },
+      "llm": {
+        "description": "Guard before a tool call: injection, intent, confirmation.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "呼叫工具前的關卡：參數注入、寫入意圖、要使用者輸入 y 確認。",
+        "params": {
+          "tool_name": "工具名稱，例如 add_task",
+          "args": "LLM 傳進工具的參數 (dict)",
+          "user_input": "使用者這次輸入的原話",
+          "agent": "Agent 名稱：meeting、assign、progress、conflict…",
+          "input_fn": "問使用者確認的函式 (預設 input)"
+        },
+        "returns": "GuardDecision",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}
