@@ -290,11 +290,11 @@
         ]
       },
       "llm": {
-        "description": "Run one tool call: check codes, decode names, precheck, write_guard, call, postcheck, log.",
+        "description": "Run one tool call: check codes, decode names, precheck, check copied text, write_guard, call, postcheck, log.",
         "returns": "object"
       },
       "zh": {
-        "description": "執行一個工具呼叫。\n先 check_codes (LLM 編的代號不執行)，unmask_data 換回名字 (現在的 server 收名字)，再照 team_client 的順序：precheck、write_guard、執行、postcheck、紀錄。執行時參數多加 _group_id、_actor。\nprecheck 前先用 new_tools.fill_periods 把「早上、中午…」換成預設時段；precheck 問時間時回答「中午」也看得懂 (with_clock)，回答後再換一次。",
+        "description": "執行一個工具呼叫。\n先 check_codes (LLM 編的代號不執行)，unmask_data 換回名字 (現在的 server 收名字)，再照 team_client 的順序：precheck、write_guard、執行、postcheck、紀錄。執行時參數多加 _group_id、_actor。\nprecheck 前先用 new_tools.fill_periods 把「早上、中午…」換成預設時段；precheck 問時間時回答「中午」也看得懂 (with_clock)，回答後再換一次。\nprecheck 之後用 new_tools.check_quotes 檢查反映內容這類「照抄原話」的欄位，對不上就給使用者看我理解成什麼，對的話回答 y，不要了回答 n，不對就打正確的 (打完會再確認一次)。\nprecheck 問的問題用 new_tools.ask_checked 問 (打了字再確認一次)。「同意嗎」回答 b：從 LLM 填的參數重新跑 precheck、照抄檢查，剛才的問題全部重問。\n名字換回來之後先用 new_tools.fill_me 把「我」換成說話的人 (沒說是誰的欄位也填說話的人)。\n照抄檢查之後用 new_tools.nothing_to_do 看是不是不用做 (例如換組長換成本來的組長)，是就直接回那句話，不問同不同意。\n一開始先用 new_tools.not_allowed 看身分能不能用這個工具，不能就直接擋 (不問任何問題)。",
         "params": {
           "tc": "LLM 的一個工具呼叫",
           "user_input": "原話",
@@ -302,14 +302,16 @@
           "table": "名單 (沒有就是 None)",
           "steps": "目前的步驟"
         },
-        "returns": "{\"tool\", \"status\", \"header\", \"display\", \"warnings\", \"summary\", \"format_problems\"}",
+        "returns": "{\"tool\", \"status\", \"header\", \"display\", \"warnings\", \"summary\", \"format_problems\", \"charts\"}",
         "errors": [],
         "steps": [
           "找到工具在哪個 server",
           "check_codes 有不在這組的代號 → 不執行",
           "unmask_data 把代號換回名字",
           "run_precheck (ask、show 用 ChatService 的；known_names 傳這組的名單)",
+          "new_tools.check_quotes：照抄原話的欄位對不上就問使用者對不對 (y 照用、n 不做、打字換掉再確認一次)，取消就不執行",
           "guard_tool_call (要確認時用 ask 問)",
+          "同意嗎 回答 b (guard 回傳 GO_BACK) → 回到 run_precheck 重來 (先前的回答不算)",
           "database 模式加上 _group_id、_actor，call_tool；server 回錯誤就回 >A< 執行失敗",
           "run_postcheck；查進度時把資料 mask 後交給 summarize 寫摘要，再換回名字",
           "log_run 寫紀錄"
@@ -330,6 +332,10 @@
           "result": {
             "type": "object",
             "description": "Result of handle"
+          },
+          "text_charts": {
+            "type": "boolean",
+            "description": "Print charts as text bars"
           }
         },
         "required": [
@@ -341,9 +347,10 @@
         "returns": "string"
       },
       "zh": {
-        "description": "把 handle 的結果排成給人看的文字 (跟 team_client 印的一樣)。",
+        "description": "把 handle 的結果排成給人看的文字 (跟 team_client 印的一樣)。\n工具回傳 data.charts 時，用 charts.to_text 印成文字長條。",
         "params": {
-          "result": "handle 的結果"
+          "result": "handle 的結果",
+          "text_charts": "MCP 回傳的圖表要不要用文字長條印出來 (終端機要；網頁自己畫圖時不用)"
         },
         "returns": "文字",
         "errors": [],
@@ -520,6 +527,10 @@
           "user_input": {
             "type": "string",
             "description": "What the user typed"
+          },
+          "can_back": {
+            "type": "boolean",
+            "description": "Whether the user was asked anything before (b goes back)"
           }
         },
         "required": [
@@ -537,9 +548,10 @@
         "params": {
           "name": "使用者寫的名字",
           "args": "LLM 傳進工具的參數 (dict)",
-          "user_input": "使用者的原話"
+          "user_input": "使用者的原話",
+          "can_back": "剛才有沒有問過使用者問題；有的話回答 b (answer_words.BACK) 回傳 new_tools.GO_BACK"
         },
-        "returns": "GuardDecision",
+        "returns": "GuardDecision；回答 b 時是 new_tools.GO_BACK",
         "errors": [],
         "steps": [],
         "notes": [],

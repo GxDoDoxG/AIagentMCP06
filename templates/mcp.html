@@ -29,6 +29,8 @@
       <form id="chat-form" class="d-flex gap-2 mb-2" data-no-confirm>
         <label class="visually-hidden" for="chat-input">輸入指令</label>
         <input id="chat-input" class="form-control" placeholder="例如：我明天中午和小華去露易莎討論" autocomplete="off" {{ 'disabled' if warning }}>
+        <button type="button" class="btn btn-outline-secondary text-nowrap" id="history-prev" title="上一句 (鍵盤 ↑)" aria-label="上一句" {{ 'disabled' if warning }}>↑</button>
+        <button type="button" class="btn btn-outline-secondary text-nowrap" id="history-next" title="下一句 (鍵盤 ↓)" aria-label="下一句" {{ 'disabled' if warning }}>↓</button>
         <button class="btn btn-primary px-4 text-nowrap" {{ 'disabled' if warning }}>送出</button>
       </form>
       <p class="section-note mb-0">AI 要寫入資料前，會先列出要做的事和相關的人，回答 y 或「同意」才會執行。</p>
@@ -59,5 +61,6 @@
 <script>
 window.MCP_URLS = {send: "{{ url_for('mcp.send') }}", poll: "{{ url_for('mcp.poll') }}", answer: "{{ url_for('mcp.answer') }}"};
 </script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.6.3/dist/chart.umd.min.js"></script>
 <script src="{{ url_for('static', filename='js/mcp.js') }}"></script>
 {% endblock %}

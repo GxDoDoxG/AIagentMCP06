@@ -120,7 +120,7 @@
         "returns": "object"
       },
       "zh": {
-        "description": "找整組 (可以加教授) 都有空的時段，最多列 10 個；私事只算忙碌，已經過去的時段不列。\n可以只看某個時段：from_time、to_time (例如「明天下午」= 13:30~18:00，chat_service 會依原話自動填)。",
+        "description": "找整組 (可以加教授) 都有空的時段，最多列 10 個；私事只算忙碌，已經過去的時段不列。\n可以只看某個時段：from_time、to_time (例如「明天下午」= 13:30~18:00，chat_service 會依原話自動填)。\ndata 多一張時間軸 (charts.timeline)：每天一列，綠色是大家都有空的時段 (最多畫 14 天)。",
         "params": {
           "args": "LLM 傳進工具的參數 (dict)"
         },
@@ -222,7 +222,7 @@
         "returns": "object"
       },
       "zh": {
-        "description": "列出我接下來的事 (最多 10 筆) 和總共幾件，還有沒回報成果的會議。",
+        "description": "列出我接下來的事 (最多 10 筆) 和總共幾件，還有沒回報成果的會議。\ndata 多一張時間軸 (charts.timeline)：每天一列，行程 / 會議 / 沒空畫成一段，期限畫成一個點。",
         "params": {
           "args": "LLM 傳進工具的參數 (dict)"
         },

@@ -442,6 +442,89 @@
       }
     },
     {
+      "name": "team_numbers",
+      "category": "query",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          },
+          "now": {
+            "type": "string",
+            "description": "YYYY-MM-DD HH:MM"
+          }
+        },
+        "required": [
+          "group_id"
+        ]
+      },
+      "llm": {
+        "description": "Each member's tasks by status and on-time / late / overdue submissions.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "每個組員 (教授、管理員不算) 的分工和交件：work 是工作現在的狀態 (完成、送審中、進行中、卡住、還沒開始)；timing 是工作和會議成果，交了的看準不準時，沒交又過了期限的算過期還沒交。",
+        "params": {
+          "group_id": "小組 ID",
+          "now": "現在時間 (測試用，不給就是現在)"
+        },
+        "returns": "{user_id: {work: {done, pending, doing, blocked, todo}, timing: {ontime, late, overdue}}}",
+        "errors": [],
+        "steps": [
+          "工作 (task)：照狀態算進 work",
+          "工作、會議成果 交了 (送審中或批准)：on_time 是 False 算遲交，其他算準時",
+          "工作沒交、期限過了 → 過期還沒交",
+          "會議要回報、沒回報、回報期限過了 → 參加的人各算一件過期還沒交"
+        ],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "team_status",
+      "category": "tool",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Division of work and on-time / late submissions as charts (whole group or one member).",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "分工狀態和交件準時比例 (MCP)，一次給全部圖表：分工狀態 (堆疊長條)、交件準時比例 (甜甜圈)、每個人交件 (堆疊長條，只問一個人時不給)。\nmember 寫一個組員就只看他；不在這組 → 直接擋 (「不在這組」)；教授、管理員 → 擋 (他們沒有分工和交件紀錄)。小組是登入時選的，看不到別組。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)：member (可以不給)"
+        },
+        "returns": "信封，data 有 numbers 和 charts",
+        "errors": [],
+        "steps": [
+          "_check_member：要是這組的人 (或管理員)",
+          "team_numbers 算數字",
+          "member 有給：state_store.member_id 找人，不是組員就擋",
+          "做三張圖 (charts.stacked_bar、charts.donut)，display 每人一行文字"
+        ],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
       "name": "get_contribution",
       "category": "tool",
       "writes": false,
@@ -464,7 +547,7 @@
         "returns": "object"
       },
       "zh": {
-        "description": "列出貢獻度百分比 (MCP)。",
+        "description": "列出貢獻度百分比 (MCP)。data 多一張長條圖 (charts.bar，每個人的 %)；全組都還沒有分數時不給圖。",
         "params": {
           "args": "LLM 傳進工具的參數 (dict)"
         },

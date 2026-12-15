@@ -1,0 +1,8 @@
+mcp
+openai
+flask
+python-dotenv
+cryptography
+mcp>=2,<3
+langchain-core>=1,<2
+scikit-learn>=1.6,<2

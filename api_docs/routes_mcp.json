@@ -95,7 +95,7 @@
         "returns": "string"
       },
       "zh": {
-        "description": "等使用者在網頁回答；逾時回傳「取消」。",
+        "description": "等使用者在網頁回答；逾時回傳「取消」(answer_words.CANCEL_TEXT)。\n每問一次 asked 加 1 (問題編號)，網頁用編號分辨新的問題：同一句話連問兩次也會顯示。",
         "params": {
           "question": "要問使用者的問題"
         },
@@ -172,7 +172,7 @@
         "returns": "object"
       },
       "zh": {
-        "description": "拿新的 console 行、中途的問題、結果。",
+        "description": "拿新的 console 行、中途的問題、問題編號 (qid)、結果 (結果裡有 MCP 回傳的 charts)。",
         "params": {},
         "returns": "JSON",
         "errors": [],
@@ -197,7 +197,7 @@
         "returns": "object"
       },
       "zh": {
-        "description": "回答中途的問題。",
+        "description": "回答中途的問題；回答後馬上把問題收起來，poll 不會再拿到舊的問題。",
         "params": {},
         "returns": "JSON",
         "errors": [],

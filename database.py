@@ -562,6 +562,18 @@ def people_of(assignment_id: str) -> list:
     return [uid for uid, ids in _load("user_assignment").items() if assignment_id in ids]
 
 
+def people_map() -> dict:
+    """
+    每件事跟哪些人有關 {assignment_id: [user_id...]}，一次反查全部。
+    要查很多件時用這個：每件都叫 people_of 會每次讀一次整張表，事情一多就非常慢
+    """
+    result = {}
+    for uid, ids in _load("user_assignment").items():
+        for aid in ids:
+            result.setdefault(aid, []).append(uid)
+    return result
+
+
 def update_assignment(assignment_id: str, **fields) -> dict:
     unknown = set(fields) - ASSIGNMENT_FIELDS
     if unknown:

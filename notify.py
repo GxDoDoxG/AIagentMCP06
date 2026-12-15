@@ -32,5 +32,7 @@ def progress(message: str, total: int = None):
     params = {"progressToken": _state["token"], "progress": _state["count"], "message": message}
     if total is not None:
         params["total"] = total
-    print(json.dumps({"jsonrpc": "2.0", "method": "notifications/progress", "params": params}, ensure_ascii=False),
+    # ensure_ascii=True：中文變成 \uXXXX，整行都是英文字元。組員的 progress_server、mcp_server 在 Windows 上
+    # stdout 是 cp950 (沒改成 UTF-8)，直接印中文會變成 cp950，client 用 UTF-8 讀不懂就整條連線卡死
+    print(json.dumps({"jsonrpc": "2.0", "method": "notifications/progress", "params": params}, ensure_ascii=True),
           flush=True)

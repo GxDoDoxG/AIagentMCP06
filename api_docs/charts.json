@@ -1,0 +1,321 @@
+{
+  "module": "charts.py",
+  "llm": {
+    "description": "Chart data returned by MCP tools (timeline, stacked bar, donut, bar) and a text version for the terminal."
+  },
+  "zh": {
+    "description": "MCP 工具回傳的圖表放在信封 data[\"charts\"]：server 決定要畫什麼圖、資料是什麼，網頁和終端機只照著畫。\ntimeline 時間軸 (find_free_time、my_schedule)、stacked_bar 堆疊長條 (team_status)、donut 甜甜圈 (team_status)、bar 長條 (get_contribution)。",
+    "details": [
+      "每種圖都是 dict，可以直接放進 JSON",
+      "kind 欄位是給畫圖的地方選顏色用的 (free、busy、done、late…)",
+      "to_text 把圖變成終端機看得懂的文字長條 (chat_service.format_result 用)"
+    ]
+  },
+  "functions": [
+    {
+      "name": "day_label",
+      "category": "chart",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "day": {
+            "type": "string",
+            "description": "date or YYYY-MM-DD"
+          }
+        },
+        "required": [
+          "day"
+        ]
+      },
+      "llm": {
+        "description": "Day label like 12/16 (Wed).",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "日期 → 「12/16 (三)」(時間軸每一列的名稱)。",
+        "params": {
+          "day": "date 或 \"YYYY-MM-DD\""
+        },
+        "returns": "例如 \"12/16 (三)\"",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "hhmm",
+      "category": "chart",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "description": "YYYY-MM-DD HH:MM"
+          },
+          "day": {
+            "type": "string",
+            "description": "YYYY-MM-DD"
+          }
+        },
+        "required": [
+          "value",
+          "day"
+        ]
+      },
+      "llm": {
+        "description": "Clock time of value on that day; earlier days give 00:00, later days 24:00.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "某個時間在 day 這天是幾點：前一天開始的算 00:00，隔天結束的算 24:00 (跨午夜的行程切成每天一段)。",
+        "params": {
+          "value": "\"YYYY-MM-DD HH:MM\"",
+          "day": "哪一天 \"YYYY-MM-DD\""
+        },
+        "returns": "\"HH:MM\"",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "timeline",
+      "category": "chart",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "Title"
+          },
+          "rows": {
+            "type": "array",
+            "description": "Rows: label, segments, marks"
+          },
+          "start": {
+            "type": "string",
+            "description": "HH:MM"
+          },
+          "end": {
+            "type": "string",
+            "description": "HH:MM"
+          }
+        },
+        "required": [
+          "title",
+          "rows"
+        ]
+      },
+      "llm": {
+        "description": "Build a timeline chart (one row per day).",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "做時間軸：每天一列，segments 是一段一段的時間 (from、to、text、kind)，marks 是一個時間點 (期限)；有比 start 早的時段就從那個整點開始畫。",
+        "params": {
+          "title": "圖的標題",
+          "rows": "[{label, segments, marks}]",
+          "start": "從幾點畫 (預設 07:00)",
+          "end": "畫到幾點 (預設 24:00)"
+        },
+        "returns": "{type: timeline, title, start, end, rows}",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "stacked_bar",
+      "category": "chart",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "Title"
+          },
+          "labels": {
+            "type": "array",
+            "description": "Names"
+          },
+          "series": {
+            "type": "array",
+            "description": "[{name, kind, values}]"
+          },
+          "unit": {
+            "type": "string",
+            "description": "Unit"
+          }
+        },
+        "required": [
+          "title",
+          "labels",
+          "series"
+        ]
+      },
+      "llm": {
+        "description": "Build a stacked bar chart (one bar per person).",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "做堆疊長條：每個人一條，series 每一段 (例如 完成、進行中) 各有每個人的數字。",
+        "params": {
+          "title": "圖的標題",
+          "labels": "每一條的名字",
+          "series": "[{name, kind, values}]，values 跟 labels 一樣長",
+          "unit": "單位 (預設 件)"
+        },
+        "returns": "{type: stacked_bar, title, unit, labels, series}",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "donut",
+      "category": "chart",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "Title"
+          },
+          "parts": {
+            "type": "array",
+            "description": "[{name, kind, value}]"
+          },
+          "unit": {
+            "type": "string",
+            "description": "Unit"
+          }
+        },
+        "required": [
+          "title",
+          "parts"
+        ]
+      },
+      "llm": {
+        "description": "Build a donut chart (shares of a whole).",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "做甜甜圈：整體的比例，例如 準時 / 遲交 / 過期還沒交。",
+        "params": {
+          "title": "圖的標題",
+          "parts": "[{name, kind, value}]",
+          "unit": "單位 (預設 件)"
+        },
+        "returns": "{type: donut, title, unit, parts}",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "bar",
+      "category": "chart",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "Title"
+          },
+          "labels": {
+            "type": "array",
+            "description": "Names"
+          },
+          "values": {
+            "type": "array",
+            "description": "Numbers"
+          },
+          "unit": {
+            "type": "string",
+            "description": "Unit"
+          }
+        },
+        "required": [
+          "title",
+          "labels",
+          "values"
+        ]
+      },
+      "llm": {
+        "description": "Build a bar chart (one number per person).",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "做長條：每個人一個數字，例如貢獻度 %。",
+        "params": {
+          "title": "圖的標題",
+          "labels": "名字",
+          "values": "數字",
+          "unit": "單位，例如 %"
+        },
+        "returns": "{type: bar, title, unit, labels, values}",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "to_text",
+      "category": "chart",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "c": {
+            "type": "object",
+            "description": "A chart"
+          }
+        },
+        "required": [
+          "c"
+        ]
+      },
+      "llm": {
+        "description": "Render a chart as text bars for the terminal.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "圖表 → 終端機看得懂的文字長條 (█▓▒░·)：時間軸每天一列、堆疊長條每人一條加圖例、甜甜圈列出百分比。",
+        "params": {
+          "c": "圖表 (上面那些函式做出來的)"
+        },
+        "returns": "多行文字，第一行是「[圖] 標題」",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

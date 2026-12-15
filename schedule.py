@@ -47,6 +47,8 @@ def parse_time(value):
     if isinstance(value, date):
         return datetime.combine(value, time())
     text = str(value).strip()
+    if text.endswith(" 24:00"):                          # 「一整天」LLM 常寫 24:00 → 隔天 00:00 (datetime 沒有 24 點)
+        return parse_time(text[:-6]) + timedelta(days=1)
     try:
         return datetime.strptime(text, TIME_FORMAT)
     except ValueError:

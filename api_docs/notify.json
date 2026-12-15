@@ -77,7 +77,9 @@
         "returns": "沒有回傳值",
         "errors": [],
         "steps": [],
-        "notes": [],
+        "notes": [
+          "送出去的 JSON 用 ensure_ascii=True (中文變成 \\uXXXX)：組員的 progress_server、mcp_server 在 Windows 上 stdout 是 cp950，直接印中文 client 用 UTF-8 讀不懂，整條連線會卡死"
+        ],
         "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
       }
     }

@@ -1,5 +1,0 @@
-mcp
-openai
-flask
-python-dotenv
-cryptography

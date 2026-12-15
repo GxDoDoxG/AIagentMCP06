@@ -12,6 +12,7 @@ routes_mcp.py  聊天頁 (mcp.html)：網頁和 chat_service 之間的橋
   每一句：開一個執行緒跑 ChatService.handle；ask() 會停在那個執行緒等回答，不會卡住其他人
           (呼叫工具時透過 _Proxy 交給共用連線的迴圈去做)
   ask 最多等 ANSWER_TIMEOUT 秒，逾時當作「取消」；同一個人一次只能跑一句
+  每個問題有編號 (asked)：同一句話連問兩次 (例如打錯了再問一次) 網頁也看得出是新的問題
 """
 import asyncio
 import threading
@@ -21,6 +22,8 @@ from contextlib import AsyncExitStack
 from flask import Blueprint, jsonify, render_template, request
 
 import account
+import answer_words
+import charts
 from web_common import group_required, me, my_group
 
 bp = Blueprint("mcp", __name__)
@@ -77,15 +80,17 @@ class _Job:
 
     def __init__(self):
         self.console, self.question, self.answer = [], None, None
+        self.asked = 0                                   # 第幾個問題 (網頁用來分辨是不是新的問題)
         self.answered = threading.Event()
         self.result, self.running = None, True
 
     def ask(self, question: str) -> str:
-        self.answer, self.question = None, question
-        self.answered.clear()
+        self.answered.clear()                            # 先清掉再放問題，回答得很快也不會被清掉
+        self.answer, self.asked = None, self.asked + 1
+        self.question = question
         got = self.answered.wait(ANSWER_TIMEOUT)
         self.question = None
-        return self.answer if got and self.answer is not None else "取消"
+        return self.answer if got and self.answer is not None else answer_words.CANCEL_TEXT
 
 
 CONNECTIONS = _Connections()
@@ -99,7 +104,10 @@ def _run_job(job: _Job, user_id: str, group_id: str, message: str):
         svc.routes = {name: _Proxy(s, CONNECTIONS.loop) for name, s in CONNECTIONS.routes.items()}
         svc.llm_tools, svc.has_assign = CONNECTIONS.llm_tools, CONNECTIONS.has_assign
         result = asyncio.run(svc.handle(message))
-        job.result = {"text": chat_service.format_result(result).strip(), "reply": result.get("reply", "")}
+        found = [c for r in result.get("results", []) for c in r.get("charts") or [] if isinstance(c, dict)]
+        job.result = {"text": chat_service.format_result(result, text_charts=False).strip(),   # 圖表交給網頁畫
+                      "reply": result.get("reply", ""),
+                      "charts": [{**c, "text": charts.to_text(c)} for c in found]}   # text：Chart.js 載不到時改顯示文字長條
     except Exception as e:
         job.result = {"text": f">A< 發生錯誤：{e}", "reply": ""}
     finally:
@@ -137,7 +145,7 @@ def poll():
     if job is None:
         return jsonify({"console": [], "question": None, "result": None, "running": False})
     since = int(request.args.get("since") or 0)
-    return jsonify({"console": job.console[since:], "next": len(job.console), "question": job.question,
+    return jsonify({"console": job.console[since:], "next": len(job.console), "question": job.question, "qid": job.asked,
                     "result": job.result, "running": job.running})
 
 
@@ -148,5 +156,6 @@ def answer():
     if job is None or job.question is None:
         return jsonify({"error": "現在沒有問題要回答"}), 400
     job.answer = str((request.get_json(silent=True) or {}).get("answer", ""))
+    job.question = None                                  # 回答了就收起來，下一次 poll 不會再顯示舊的問題
     job.answered.set()
     return jsonify({"ok": True})

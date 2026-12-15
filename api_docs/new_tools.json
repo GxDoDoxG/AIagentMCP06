@@ -45,6 +45,58 @@
       }
     },
     {
+      "name": "fill_me",
+      "category": "precheck",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string",
+            "description": "Tool name"
+          },
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          },
+          "me": {
+            "type": "string",
+            "description": "The speaker's name"
+          }
+        },
+        "required": [
+          "tool",
+          "args",
+          "me"
+        ]
+      },
+      "llm": {
+        "description": "Replace 'I/me' in person fields with the speaker; drop it where the speaker is already included; fill the speaker when nobody is named.",
+        "returns": "[args, note]"
+      },
+      "zh": {
+        "description": "人名欄位寫「我、自己、本人」→ 換成說話的人 (登入的人)。\nDROP_ME (排行程、回報成果的參加者本來就有你；反映的對象不能是自己) 寫「我」直接拿掉；DEFAULT_ME (新增工作的負責人、記錄會議的成員) 沒說是誰 → 填說話的人。「我們」不換，留給 precheck 問。",
+        "params": {
+          "tool": "工具名稱",
+          "args": "LLM 填的參數 (名字已經換回來)",
+          "me": "說話的人的名字"
+        },
+        "returns": "(新的參數, 給 console 看的說明；沒有換就是空字串)",
+        "errors": [],
+        "steps": [
+          "precheck.FIELD_SPECS 裡 name / names 的欄位：「我」換成 me，DROP_ME 的拿掉",
+          "assign_tasks：每個分派的 owner 是「我」就換成 me",
+          "DEFAULT_ME 的欄位沒有人 → 填 me"
+        ],
+        "notes": [
+          "chat_service 會把 me 加在給 precheck 的原話後面，precheck 才不會說「原話裡沒有這個名字」"
+        ],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
       "name": "fill_periods",
       "category": "time",
       "writes": false,
@@ -181,13 +233,360 @@
         "returns": "boolean"
       },
       "zh": {
-        "description": "使用者是不是同意：y、yes、ok、同意、確認、確定、是、好、可以、對。",
+        "description": "使用者是不是同意：answer_words.AGREE (y、yes、ok、同意、確認、確定、是、好、可以、對)。",
         "params": {
           "answer": "使用者回答的文字"
         },
         "returns": "True / False",
         "errors": [],
         "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "quote_ratio",
+      "category": "confirm",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "description": "Text the LLM filled in"
+          },
+          "source": {
+            "type": "string",
+            "description": "What the user said"
+          }
+        },
+        "required": [
+          "value",
+          "source"
+        ]
+      },
+      "llm": {
+        "description": "Share of the value's letters and digits that appear in the user's words (reporting words like 'user says' ignored).",
+        "returns": "number"
+      },
+      "zh": {
+        "description": "LLM 填的文字裡，有幾成的字在使用者原話裡出現 (「使用者表示」這類轉述用語不算)。",
+        "params": {
+          "value": "LLM 填的文字，例如「群黃是發苗」",
+          "source": "使用者原話，例如「幫我反映組長是白癡」"
+        },
+        "returns": "0 到 1 的比例，例如 0.2；去掉轉述用語後沒有字就是 1",
+        "errors": [],
+        "steps": [
+          "拿掉 FILLER_WORDS 裡的轉述用語",
+          "只留中文、英文、數字 (英文轉小寫)",
+          "算有幾個字在原話裡出現，除以總字數"
+        ],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "check_quotes",
+      "category": "confirm",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string",
+            "description": "Tool name"
+          },
+          "args": {
+            "type": "object",
+            "description": "Tool arguments"
+          },
+          "source": {
+            "type": "string",
+            "description": "What the user said, plus earlier answers"
+          },
+          "ask": {
+            "type": "string",
+            "description": "Function that asks the user (input on the terminal, the page on the web)"
+          }
+        },
+        "required": [
+          "tool",
+          "args",
+          "source",
+          "ask"
+        ]
+      },
+      "llm": {
+        "description": "For fields in QUOTE_FIELDS whose text does not match the user's words, show what was understood: y keeps it, n stops (None), other text replaces it and is confirmed with confirm_typed.",
+        "returns": "object or null"
+      },
+      "zh": {
+        "description": "QUOTE_FIELDS 裡的欄位 (反映內容、證據、想說的話、討論結果、理由) 跟原話對不上 (少於六成的字在原話裡) 時，給使用者看「我理解成…」：如果是打 y (照用)，不是打 n (不做了，回傳 None)，若要重新輸入直接輸入整句 (再用 confirm_typed 確認一次，確認時也可以再直接打新的)。",
+        "params": {
+          "tool": "工具名稱，例如 submit_complaint",
+          "args": "LLM 填的參數",
+          "source": "使用者原話，加上先前回答過的話",
+          "ask": "問使用者的函式 (終端機是 input，網頁是等瀏覽器回答)"
+        },
+        "returns": "改好的新一份參數；使用者回答 n / no 回傳 None",
+        "errors": [],
+        "steps": [
+          "每個 QUOTE_FIELDS 欄位：沒填 (nothing) 就跳過",
+          "quote_ratio 不到 QUOTE_MIN_RATIO 就問 (_ask_quote)",
+          "y / yes → 不改；n / no (或取消、cancel、q) → 回傳 None；沒打字 → 再問一次",
+          "打了其他字 → confirm_typed：y 用新的，再打字就換成更新的再問，n → 回傳 None"
+        ],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "confirm_typed",
+      "category": "confirm",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "ask": {
+            "type": "string",
+            "description": "Function that asks the user (input on the terminal, the page on the web)"
+          },
+          "value": {
+            "type": "string",
+            "description": "What the user typed"
+          },
+          "label": {
+            "type": "string",
+            "description": "Field name shown in the question, e.g. meeting place"
+          }
+        },
+        "required": [
+          "ask",
+          "value"
+        ]
+      },
+      "llm": {
+        "description": "Ask 'you typed X, is it right?': y/yes keeps it, n/no stops (null), any other text replaces it and is asked again.",
+        "returns": "string or null"
+      },
+      "zh": {
+        "description": "問「輸入是「…」，是否正確？如果是打 y，不是打 n，若要重新輸入直接輸入」：y / yes 用這個；n / no 不做了；直接打字就換成新打的，再問一次，直到 y 或 n。",
+        "params": {
+          "ask": "問使用者的函式",
+          "value": "使用者打的字，例如「露易莎」",
+          "label": "欄位名稱，例如「會議地點」(可以不給)"
+        },
+        "returns": "確認好的字；不做了 (n、取消、網頁等太久沒回答) 回傳 None",
+        "errors": [],
+        "steps": [
+          "y / yes → 回傳現在的字",
+          "n / no / 取消 → 回傳 None",
+          "沒打字 → 加上「(沒有輸入，請再輸入一次)」再問",
+          "打了其他字 → 換成新的字，再問一次"
+        ],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "name_question",
+      "category": "precheck",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string",
+            "description": "Tool name"
+          },
+          "question": {
+            "type": "string",
+            "description": "precheck's question"
+          }
+        },
+        "required": [
+          "tool",
+          "question"
+        ]
+      },
+      "llm": {
+        "description": "Whether precheck is asking for a person's name.",
+        "returns": "boolean"
+      },
+      "zh": {
+        "description": "precheck 問的是不是人名：問題開頭「[檢查] 新組長：」，新組長是這個工具 name / names 欄位的名稱 (assign_tasks 另外算「分派對象」)。",
+        "params": {
+          "tool": "工具名稱",
+          "question": "precheck 要問的話"
+        },
+        "returns": "True / False",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "not_allowed",
+      "category": "precheck",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string",
+            "description": "Tool name"
+          },
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          },
+          "user_id": {
+            "type": "string",
+            "description": "Speaker user ID"
+          }
+        },
+        "required": [
+          "tool",
+          "group_id",
+          "user_id"
+        ]
+      },
+      "llm": {
+        "description": "Message if the speaker's role cannot use this tool (e.g. only leader or teacher can change the leader); None otherwise.",
+        "returns": "string or null"
+      },
+      "zh": {
+        "description": "這個人在這組不能用這個工具 → 一開始就說 (「只有組長或教授可以換組長」)，不要先問問題、問同意，最後才說沒有權限。\n規則都用 account 的表：TOOL_RULES (新增工作)、RULES (換組長，TOOL_ACTIONS 對應)、APPROVE_RULES (批准 / 退回)。管理員都可以。server 那邊一樣會擋。",
+        "params": {
+          "tool": "工具名稱",
+          "group_id": "小組 ID",
+          "user_id": "說話的人"
+        },
+        "returns": "要說的話；可以用回傳 None",
+        "errors": [],
+        "steps": [
+          "沒有小組、沒登入、管理員 → 不擋",
+          "找這個工具的規則 (TOOL_RULES → TOOL_ACTIONS → APPROVE_TOOLS)，沒有規則就不擋",
+          "身分不在規則裡 → 「只有組長或教授可以…」(工具名稱用 TOOL_WORDS)"
+        ],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "nothing_to_do",
+      "category": "precheck",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string",
+            "description": "Tool name"
+          },
+          "args": {
+            "type": "object",
+            "description": "Tool arguments"
+          },
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          },
+          "user_id": {
+            "type": "string",
+            "description": "Speaker user ID"
+          }
+        },
+        "required": [
+          "tool",
+          "args",
+          "group_id",
+          "user_id"
+        ]
+      },
+      "llm": {
+        "description": "Message for things that need no change (e.g. the new leader is already the leader); None otherwise.",
+        "returns": "string or null"
+      },
+      "zh": {
+        "description": "不用做的事直接告訴使用者，不用問同不同意：換組長換成本來的組長 → 「你本來就是組長了，不用換」(別人就說他的名字)。",
+        "params": {
+          "tool": "工具名稱",
+          "args": "檢查完的參數",
+          "group_id": "小組 ID",
+          "user_id": "說話的人"
+        },
+        "returns": "要跟使用者說的話；要做的事回傳 None",
+        "errors": [],
+        "steps": [
+          "只看 change_leader",
+          "new_leader 找人 (名字或帳號)，找不到就交給後面的檢查",
+          "是現在的組長 → 回傳那句話"
+        ],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "ask_checked",
+      "category": "confirm",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "ask": {
+            "type": "string",
+            "description": "Function that asks the user (input on the terminal, the page on the web)"
+          },
+          "question": {
+            "type": "string",
+            "description": "precheck's question"
+          },
+          "me": {
+            "type": "string",
+            "description": "Speaker's name, when the question asks for a person"
+          }
+        },
+        "required": [
+          "ask",
+          "question"
+        ]
+      },
+      "llm": {
+        "description": "Ask a precheck question; typed text is confirmed with confirm_typed, n/no/cancel return the cancel word precheck understands.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "precheck 問的問題 (人名、地點、時間) 改用這個問：打了字就用 confirm_typed 再確認一次 (確認時可以直接打新的)；n / no / 取消，或確認時打 n → 回傳「取消」(precheck 認得)；直接按 Enter 照 precheck 說的。\nchat_service 把它包在傳給 precheck 的 ask 裡，組員的 precheck.py 不用改。\n問人名時回答「我」→ 換成說話的人 (precheck 自己不收「我」)，確認時顯示的就是名字。",
+        "params": {
+          "ask": "問使用者的函式",
+          "question": "precheck 要問的話",
+          "me": "問的是人名時給說話的人的名字 (chat_service 用 name_question 判斷)；回答「我」就換成他"
+        },
+        "returns": "使用者確認過的回答；要取消時是「取消」；按 Enter 是空字串",
+        "errors": [],
+        "steps": [
+          "問 question",
+          "n / no / 取消 → 回傳「取消」",
+          "沒打字 → 回傳空字串 (precheck 會採用建議、清空或說必填)",
+          "打了字 → confirm_typed (欄位名稱從「[檢查] 會議地點：」抓)：確認好的字回傳；不做了回傳「取消」"
+        ],
         "notes": [],
         "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
       }
@@ -220,6 +619,10 @@
           "warnings": {
             "type": "array",
             "description": "Warnings from the write guard"
+          },
+          "can_back": {
+            "type": "boolean",
+            "description": "Whether the user may answer b to redo earlier answers"
           }
         },
         "required": [
@@ -238,7 +641,8 @@
           "args": "LLM 傳進工具的參數 (dict)",
           "user_id": "說話的人 (顯示成「你」)",
           "group_id": "小組 ID",
-          "warnings": "寫入保護的提醒 (會一起列出來)"
+          "warnings": "寫入保護的提醒 (會一起列出來)",
+          "can_back": "剛才有問過使用者問題 → 最後一行多寫「輸入 b 或「上一步」重打」"
         },
         "returns": "確認文字",
         "errors": [],

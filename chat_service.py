@@ -20,6 +20,7 @@ team_client.py 不動。這裡用的都是組員原本的函式：
 執行：python chat_service.py
 """
 import asyncio
+import copy
 import getpass
 import io
 import os
@@ -28,6 +29,8 @@ import time
 from contextlib import AsyncExitStack, redirect_stdout
 
 import account
+import answer_words
+import charts
 import database
 import name_mask
 import new_tools
@@ -132,17 +135,20 @@ class ChatService:
         results = [await self.run_tool(tc, user_input, masked, table, steps) for tc in msg.tool_calls]
         return {"reply": "", "results": results, "steps": steps, "notes": notes}
 
-    def guard(self, name: str, args: dict, user_input: str):
+    def guard(self, name: str, args: dict, user_input: str, can_back: bool = False):
         """
         寫入保護：檢查還是交給組員的 write_guard，但問使用者的話換成看得懂的
         (要做什麼、名字用「帳號名 (姓名)」，問同不同意)，不再問「確定要寫入 database 嗎」。
         會被擋下來的 (提示注入、只是打招呼、嚴格模式有提醒) 直接交給 write_guard，不用問
+        can_back：剛才問過使用者問題 → 回答 b (answer_words.BACK) 回傳 new_tools.GO_BACK，讓 run_tool 重問
         """
         intent = verify_write_intent(name, args, user_input) if name in write_guard.WRITE_TOOLS else None
         strict = os.getenv("WRITE_GUARD_MODE", "confirm").strip().lower() == "strict"
         if intent is None or scan_object_for_injection(args) or intent.hard_block_reason or (strict and intent.warnings):
             return guard_tool_call(name, args, user_input, input_fn=self.ask)
-        answer = self.ask(new_tools.confirm_text(name, args, self.user_id, self.group_id, intent.warnings))
+        answer = self.ask(new_tools.confirm_text(name, args, self.user_id, self.group_id, intent.warnings, can_back))
+        if can_back and answer_words.word(answer) in answer_words.BACK:
+            return new_tools.GO_BACK
         with redirect_stdout(io.StringIO()):                    # write_guard 會 print 工程師版的預覽，不給使用者看
             return guard_tool_call(name, args, user_input,
                                    input_fn=lambda question: "y" if new_tools.agreed(answer) else "n")
@@ -166,6 +172,11 @@ class ChatService:
         session = self.routes.get(name)
         if session is None:
             return {"tool": name, "status": "error", "header": "這個功能現在用不了，請稍後再試"}
+        started = time.perf_counter()
+        refused = new_tools.not_allowed(name, self.group_id, self.user_id)   # 身分不能用：一開始就說，不要先問問題
+        if refused:
+            self.step(steps, f"權限檢查 {name}", started, "已阻擋")
+            return {"tool": name, "status": "blocked", "header": f"[已阻擋] {refused}"}
         if table:
             bad = name_mask.check_codes(args, table)
             if bad:
@@ -173,29 +184,62 @@ class ChatService:
                         "header": "AI 弄錯了人 (提到不在這組的人)，這次沒有執行，請再說一次"}
             args = name_mask.unmask_data(args, table)                     # 現在的 server 收名字
         self.show(f"  [AI called] {name} {args}")
+        me = table["ids"].get(self.user_id) if table else None
+        args, me_note = new_tools.fill_me(name, args, me)               # 「我」、沒說是誰 → 說話的人
+        if me_note:
+            self.show(f"  [我] {me_note}")
+        me_text = f"\n{me}" if me_note else ""                          # precheck 要名字出現在原話：說話的人也算有來源
 
         args, note = new_tools.fill_periods(name, args, user_input)       # 早上、中午… 沒說幾點：換成預設時段
         if note:
             self.show(f"  [時段] {note.strip()}")
-        answers = []
+        first = args                                                      # 回上一步時從這裡重新問
+        while True:
+            answers, asked = [], []
 
-        def ask(question):                                                # 記下回答；回答「中午」也看得懂
-            answer = self.ask(new_tools.plain(question))                  # 問題裡的「模型填」換成使用者看得懂的話
-            answers.append(answer)
-            return new_tools.with_clock(answer)
+            def ask_user(question):                                       # 這一輪問過使用者幾次 (同意嗎 能不能回上一步)
+                asked.append(question)
+                return self.ask(question)
 
-        started = time.perf_counter()
-        known = set(table["ids"].values()) if table else None             # 這組的名單 (沒有就讓 precheck 自己找)
-        checked, issues = run_precheck(name, args, user_input + note, ask=ask, show=self.show, known_names=known)
-        self.step(steps, f"呼叫前檢查 (precheck) {name}", started,
-                  "取消" if checked is None else f"修正 {len(issues)} 個欄位" if issues else "通過")
-        if checked is None:
-            return {"tool": name, "status": "cancelled", "header": "已取消，沒有做任何變更"}
-        args, _ = new_tools.fill_periods(name, checked, " ".join([user_input, *answers]))   # 回答裡的時段也換
+            def ask(question):                                            # precheck 問的：打了字再確認一次；回答「中午」也看得懂
+                me_here = me if new_tools.name_question(name, question) else None   # 問人名時回答「我」= 說話的人
+                answer = new_tools.ask_checked(ask_user, new_tools.plain(question), me_here)   # 「模型填」換成看得懂的話
+                answers.append(answer)
+                return new_tools.with_clock(answer)
 
-        started = time.perf_counter()
-        decision = self.guard(name, args, user_input)
-        self.step(steps, f"寫入保護 (write_guard) {name}", started, "通過" if decision.allowed else "已阻擋")
+            started = time.perf_counter()
+            known = set(table["ids"].values()) if table else None         # 這組的名單 (沒有就讓 precheck 自己找)
+            checked, issues = run_precheck(name, copy.deepcopy(first), user_input + note + me_text, ask=ask, show=self.show,
+                                           known_names=known)
+            self.step(steps, f"呼叫前檢查 (precheck) {name}", started,
+                      "取消" if checked is None else f"修正 {len(issues)} 個欄位" if issues else "通過")
+            if checked is None:
+                return {"tool": name, "status": "cancelled", "header": "已取消，沒有做任何變更"}
+            args, _ = new_tools.fill_periods(name, checked, " ".join([user_input, *answers]))   # 回答裡的時段也換
+
+            started = time.perf_counter()                                 # 照抄原話的文字 (反映內容…) 對不上就問使用者
+            quoted = new_tools.check_quotes(name, args, "\n".join([user_input, *answers]), ask_user)
+            if quoted is None:
+                self.step(steps, f"照抄檢查 {name}", started, "取消")
+                return {"tool": name, "status": "cancelled", "header": "已取消，沒有做任何變更"}
+            if quoted != args:
+                self.step(steps, f"照抄檢查 {name}", started, "使用者重打了內容")
+            args = quoted
+
+            started = time.perf_counter()
+            stop = new_tools.nothing_to_do(name, args, self.group_id, self.user_id)   # 例如換組長換成本來的組長
+            if stop:
+                self.step(steps, f"不用執行 {name}", started, stop)
+                return {"tool": name, "status": "skipped", "header": stop}
+            decision = self.guard(name, args, user_input, can_back=bool(asked))
+            if decision is new_tools.GO_BACK:                             # 同意嗎 回答 b：剛才的問題全部重問
+                self.step(steps, f"寫入保護 (write_guard) {name}", started, "回上一步")
+                self.show("  [回上一步] 重新問一次剛才的問題")
+                continue
+            break
+        cancelled = bool((decision.envelope or {}).get("data", {}).get("cancelled"))
+        self.step(steps, f"寫入保護 (write_guard) {name}", started,
+                  "通過" if decision.allowed else "取消" if cancelled else "已阻擋")
         if not decision.allowed:
             if decision.envelope:
                 self.log(decision.envelope, user_input, masked, table)
@@ -242,17 +286,21 @@ class ChatService:
             env.setdefault("meta", {})["precheck"] = [i.to_log() for i in issues]
             env["warnings"].append(f"pre-check 修正了 {len(issues)} 個欄位")
         self.log(env, user_input, masked, table)
+        found = (env.get("data") or {}).get("charts") if env["status"] == "ok" else None   # MCP 工具回傳的圖表
         return {"tool": name, "status": env["status"], "header": check.header, "display": env["display"],
-                "warnings": env["warnings"], "summary": summary, "format_problems": check_envelope(env)}
+                "warnings": env["warnings"], "summary": summary, "format_problems": check_envelope(env),
+                "charts": found if isinstance(found, list) else []}
 
 
-def format_result(result: dict) -> str:
-    """把 handle 的結果排成給人看的文字"""
+def format_result(result: dict, text_charts: bool = True) -> str:
+    """把 handle 的結果排成給人看的文字；text_charts：MCP 回傳的圖表用文字長條印出來 (終端機)"""
     lines = []
     for r in result["results"]:
         lines.append("\n" + r["header"])
         if r.get("display"):
             lines.append("\n" + r["display"])
+        if text_charts:
+            lines += ["\n" + charts.to_text(c) for c in r.get("charts") or [] if isinstance(c, dict)]
         lines += [f"  [warning] {w}" for w in r.get("warnings") or []]
         if r.get("summary"):
             lines.append("\n進度摘要:\n" + r["summary"])

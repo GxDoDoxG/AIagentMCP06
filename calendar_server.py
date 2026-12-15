@@ -16,12 +16,13 @@ calendar_server.py  行事曆 Agent 的 MCP Server (新)
 from datetime import datetime, timedelta
 
 import account
+import charts
 import database
 import notify
 import reports
 import schedule
 import state_store
-from common import error_envelope, make_envelope, none_if_missing
+from common import error_envelope, make_envelope, none_if_missing, parse_bool, split_names
 from mcp_stdio import run
 
 AGENT = "calendar"
@@ -120,7 +121,7 @@ def _time(value):
 
 def _repeat(rule):
     """LLM 給的重複規則整理一下；不合格就丟錯誤，不要存一個看不懂的規則"""
-    if not rule:
+    if not rule or (isinstance(rule, str) and none_if_missing(rule) is None):   # LLM 沒有重複時常填 "nothing"
         return None
     if not isinstance(rule, dict) or rule.get("freq") not in ("daily", "weekly"):
         raise database.DataError("重複規則看不懂 (freq 要是 daily 或 weekly)")
@@ -167,7 +168,7 @@ def add_event(args: dict) -> dict:
         return error_envelope(AGENT, "add_event", "要有開始時間", args)
     end = _time(args.get("end")) or schedule.format_time(schedule.parse_time(start) + timedelta(hours=1))
     notify.progress("找出參加的人")
-    names = [n for n in (args.get("people") or []) if none_if_missing(n)]
+    names = split_names(args.get("people"))              # LLM 有時給一個字串 ("小明"、"nothing")，不是清單
     others = [state_store.member_id(group_id, n) for n in names]
     group_info = database.get_group(group_id)
     joined = user in group_info["members"] + group_info.get("faculty", [])
@@ -212,6 +213,51 @@ def _clock_arg(value, default: str) -> str:
         raise database.DataError(f"時間要是 HH:MM：{value}")
 
 
+CHART_DAYS = 14                                          # 圖表最多畫幾天
+
+
+def _days(first: str, last: str) -> list:
+    """first ~ last 每一天 ("YYYY-MM-DD")，最多 CHART_DAYS 天"""
+    day, end, result = datetime.fromisoformat(first).date(), datetime.fromisoformat(last).date(), []
+    while day <= end and len(result) < CHART_DAYS:
+        result.append(day.isoformat())
+        day += timedelta(days=1)
+    return result
+
+
+def _free_rows(slots: list, first: str, last: str) -> list:
+    """大家都有空的時段 → 時間軸每天一列 (沒有空的那天也列出來)"""
+    rows = []
+    for day in _days(first, last):
+        segments = [{"from": charts.hhmm(s["start"], day), "to": charts.hhmm(s["end"], day), "kind": "free",
+                     "text": schedule.clock(s["start"], s["end"])}
+                    for s in slots if s["start"][:10] <= day <= s["end"][:10] and charts.hhmm(s["end"], day) != "00:00"]
+        rows.append({"label": charts.day_label(day), "segments": segments})
+    return rows
+
+
+SCHEDULE_KINDS = {"busy": "busy", "meeting": "meeting"}  # 其他 (event、task…) 都算一般行程
+
+
+def _schedule_rows(items: list, days: int) -> list:
+    """my_schedule 的事 → 時間軸每天一列：有時段的畫一段，只有期限的畫一個點"""
+    today = datetime.now().date().isoformat()
+    last = (datetime.now().date() + timedelta(days=max(days, 1))).isoformat()   # 跟 schedule.upcoming 一樣算到第 days 天
+    rows = []
+    for day in _days(today, last):
+        segments, marks = [], []
+        for x in items:
+            title = x.get("title") or ""
+            if x["type"] == "due" and x["when"][:10] == day:
+                marks.append({"at": "23:59", "text": f"期限：{title}", "kind": "due"})
+            elif x["type"] == "event" and x["start"][:10] <= day <= x["end"][:10] and charts.hhmm(x["end"], day) != "00:00":
+                segments.append({"from": charts.hhmm(x["start"], day), "to": charts.hhmm(x["end"], day),
+                                 "kind": SCHEDULE_KINDS.get(x.get("kind"), "event"),
+                                 "text": f"{schedule.clock(x['start'], x['end'])} {title}"})
+        rows.append({"label": charts.day_label(day), "segments": segments, "marks": marks})
+    return rows
+
+
 def find_free_time(args: dict) -> dict:
     group_id = state_store.current_group()
     today = datetime.now().date()
@@ -233,7 +279,10 @@ def find_free_time(args: dict) -> dict:
               for s in slots[:FREE_LIMIT]] or ["(找不到大家都有空的時間)"]
     if len(slots) > FREE_LIMIT:
         lines.append(f"… 還有 {len(slots) - FREE_LIMIT} 個時段")
-    return make_envelope(AGENT, "find_free_time", data={"slots": slots}, display="\n".join(lines + ["-" * 40]),
+    chart = charts.timeline(f"{who}都有空的時間 (至少 {minutes} 分鐘)", _free_rows(slots, start[:10], end[:10]),
+                            start=day_start, end=day_end)
+    return make_envelope(AGENT, "find_free_time", data={"slots": slots, "charts": [chart]},
+                         display="\n".join(lines + ["-" * 40]),
                          input_summary=f"找空閒時間 {start[:10]}~{end[:10]}", arguments=args)
 
 
@@ -251,8 +300,9 @@ def my_schedule(args: dict) -> dict:
                    and a.get("end", "") <= schedule.format_time(datetime.now())]
     if due_reports:
         lines += ["", "還沒回報成果的會議："] + [f"{a['title']} (期限 {a['report_due']})" for a in due_reports]
+    chart = charts.timeline(f"你接下來 {days} 天的事", _schedule_rows(everything, days))
     return make_envelope(AGENT, "my_schedule", data={"total": len(everything), "items": shown,
-                                                     "reports_due": [a["id"] for a in due_reports]},
+                                                     "reports_due": [a["id"] for a in due_reports], "charts": [chart]},
                          display="\n".join(lines + ["-" * 40]), input_summary=f"查我的行程 ({days} 天)", arguments=args)
 
 
@@ -269,7 +319,7 @@ def set_available(args: dict) -> dict:
         return make_envelope(AGENT, "set_available", status="needs_clarification",
                              display="哪些時段有空？例如「只有下午有空」", arguments=args)
     busy = schedule.busy_complement(free)
-    weekdays = bool(args.get("weekdays_only"))
+    weekdays = parse_bool(args.get("weekdays_only"))      # bool("false")、bool("nothing") 都會是 True
     repeat = {"freq": "weekly", "weekdays": [0, 1, 2, 3, 4], "until": last} if weekdays \
         else {"freq": "daily", "until": last}
     notify.progress(f"其他時段登記沒空：{'、'.join(f'{a}~{b}' for a, b in busy) or '(全天有空)'}")
