@@ -83,13 +83,21 @@
       });
   }
 
-  function dayPage(dateStr) { location.href = el.dataset.dayUrl.replace("DATE", dateStr); }
+  // 那天的事：我的 → 自己的那天；小組 / 查別人 → 點到的那件事的人 (點日期是勾選的人) 的那天
+  function dayPage(dateStr, who) {
+    var url = el.dataset.dayUrl.replace("DATE", dateStr);
+    if (view !== "me" && who && who.length) url += "?" + new URLSearchParams({ people: who.join(","), view: view });
+    location.href = url;
+  }
   var calendar = new FullCalendar.Calendar(el, {
     initialView: "dayGridMonth", locale: "zh-tw", firstDay: 1, height: "auto", nowIndicator: true, navLinks: true,
     headerToolbar: { left: "prev,next today", center: "title", right: "dayGridMonth,timeGridWeek,listWeek" },
     events: load,
-    navLinkDayClick: function (date) { dayPage(ymd(date)); },
-    eventClick: function (info) { if (view === "me") dayPage(info.event.startStr.slice(0, 10)); },
+    navLinkDayClick: function (date) { dayPage(ymd(date), people()); },
+    eventClick: function (info) {
+      var owners = (info.event.extendedProps.owners || []).filter(Boolean);
+      dayPage(info.event.startStr.slice(0, 10), owners.length ? owners : people());
+    },
     datesSet: function (info) { refreshFree(info); }
   });
   calendar.render();

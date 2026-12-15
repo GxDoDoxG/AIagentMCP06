@@ -1,18 +1,36 @@
 {
   "module": "group_server.py",
   "llm": {
-    "description": "Group agent server: change the group leader (asked twice).",
+    "description": "Group agent server: leader change, announcements, add/remove members, switch or create a group.",
     "internal": {
-      "_member": "Account name or name to a member ID."
+      "_member": "Account name or name to a member ID.",
+      "_who": "Logged-in user or error.",
+      "_safe": "Turn rule errors into error envelopes.",
+      "_announcement_line": "One announcement as a line.",
+      "_student": "Account or name to a student account.",
+      "my_groups": "Groups the user can enter (admin: all).",
+      "_teachers": "Accounts or names to teacher IDs."
     }
   },
   "zh": {
-    "description": "小組 Agent 的 MCP server：換組長。\n權限在 account.change_leader (組長、教授、管理員)；聊天時寫入保護按 y 之後，還會列出組員清單再選一次 (new_tools.second_confirm)。",
+    "description": "小組 Agent 的 MCP server：換組長、公告、加組員、移出組員、換小組、建立小組。\n權限都在 account (RULES)；聊天時寫入保護按 y 之後還有二次確認 (new_tools.second_confirm)：\n換組長、移出組員、換小組從清單再選一次，其他再輸入一次 y。",
     "details": [
-      "「把組長換成小華」→ change_leader"
+      "「把組長換成小華」→ change_leader",
+      "「發公告：明天九點交簡報」→ post_announcement；「最近有什麼公告」→ list_announcements；「刪掉公告 p003」→ delete_announcement",
+      "「把 demo05 加進來」→ add_member (只有組長)；「把小美移出小組」→ remove_member (組長、教授；不能移自己)",
+      "「換到期末專題那組」→ switch_group；「建一個小組叫期末專題，指導教授王老師」→ create_group (學生，建立的人當組長)",
+      "換小組、建立小組成功時信封 data 有 switch_group (小組 ID)：chat_service 換這個聊天的小組，網頁由 routes_mcp 換 session",
+      "沒有指導教授的組不能換過去 (聊天要有教授才能用，換過去就回不來)，請到網頁換",
+      "list_announcements 的結果存在 result_cache (公告、帳號檔沒變就直接用)"
     ],
     "internal": {
-      "_member": "帳號名或名字換成這組的人的 ID"
+      "_member": "帳號名或名字換成這組的人的 ID",
+      "_who": "登入的人；沒登入丟錯誤",
+      "_safe": "account 擋下來的、名字找不到的變成錯誤信封",
+      "_announcement_line": "一則公告排成一行 (編號、時間、誰、內容)",
+      "_student": "帳號名或名字 → 學生帳號 (名字要剛好一個人)",
+      "my_groups": "這個人能進的小組 (管理員是全部)",
+      "_teachers": "帳號名或名字 → 老師的 ID"
     }
   },
   "functions": [
@@ -40,6 +58,253 @@
       },
       "zh": {
         "description": "換組長；新組長要是這組的組員。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "post_announcement",
+      "category": "announcement",
+      "writes": true,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Post an announcement to the whole group.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "發公告給全組 (account.post_announcement 檢查權限)；內容要照抄使用者的話 (new_tools.QUOTE_FIELDS 會檢查)。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "list_announcements",
+      "category": "announcement",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Show the group's recent announcements.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "列出這組最近的公告 (新的在前面，最多 50 則)。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [
+          "結果存在 result_cache"
+        ],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "delete_announcement",
+      "category": "announcement",
+      "writes": true,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Delete an announcement by id or words in it.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "刪公告：用編號或內容的字找；找不到或好幾則就列出來問。只有發的人、組長、教授可以刪 (account.delete_announcement)。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "add_member",
+      "category": "member",
+      "writes": true,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Leader adds a student to the group by account.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "組長用帳號名 (或名字) 把學生加進這組；其他人會被擋 (account.add_member_by_account)。對方要先註冊。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "remove_member",
+      "category": "member",
+      "writes": true,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Leader or teacher removes a member.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "移出組員 (組長、教授)；不能在聊天裡移出自己 (要離開請到網頁)；教授不是組員，要到網頁改。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [
+          "找出這個人 (_member)",
+          "account.require 檢查 remove_member 權限",
+          "database.remove_member"
+        ],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "switch_group",
+      "category": "group",
+      "writes": true,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Switch to another group the user belongs to.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "換到自己參加的另一組；回傳 data.switch_group (小組 ID) 讓 chat_service、網頁換小組。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [
+          "沒有教授的組不能換過去",
+          "二次確認會列出你可以換的小組再選一次"
+        ],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "create_group",
+      "category": "group",
+      "writes": true,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Create a new group (student becomes leader); needs a teacher.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "建立小組 (account.create_group)：學生建立、自己當組長，一定要有指導教授；建好之後換到這一組 (data.switch_group)。",
         "params": {
           "args": "LLM 傳進工具的參數 (dict)"
         },

@@ -12,6 +12,9 @@ reports.py  交成果、批准、小組貢獻度 (網頁和 MCP 共用；progres
   每件批准的工作或會議成果，參加的每個人各 SCORE (1) 分；遲交 LATE_SCORE (工作 0.5、會議成果 0.8)
   百分比 = 個人分數 ÷ 全組分數，加起來一直是 100%；沒有任何分數時是「None 100%」
 分工和交件 (team_status)：每個組員的工作狀態、準時 / 遲交 / 過期還沒交，回傳圖表 (charts.py)
+等批准的 (pending_approvals)：列出等你批准的；approve_pending 回傳同一份清單，chat_service 接著進「批准模式」一件一件問
+交工作 (submit_work)：在聊天裡交自己負責的工作 (可以附說明、連結)
+查詢的工具 (team_status、get_contribution、pending_approvals) 算好的結果存在 result_cache，資料沒變就直接用
 progress_server 用法：TOOLS += reports.TOOLS、HANDLERS.update(reports.HANDLERS)
 """
 from datetime import datetime, timedelta
@@ -20,6 +23,7 @@ import account
 import charts
 import database
 import notify
+import result_cache
 import schedule
 import state_store
 from common import error_envelope, make_envelope, none_if_missing, parse_bool, split_names
@@ -260,6 +264,20 @@ TOOLS = [
      "description": "Show each member's contribution percentage (approved tasks and meeting results). "
                     "Use for questions about who contributed or to check a dispute.",
      "inputSchema": {"type": "object", "properties": {}, "required": []}},
+    {"name": "pending_approvals",
+     "description": "List the submitted tasks and meeting results waiting for the user's approval (只是看有哪些要批改).",
+     "inputSchema": {"type": "object", "properties": {}, "required": []}},
+    {"name": "approve_pending",
+     "description": "Start going through the items waiting for approval one by one, asking approve or reject for each "
+                    "(全部批准、一個個批准、開始批改).",
+     "inputSchema": {"type": "object", "properties": {}, "required": []}},
+    {"name": "submit_work",
+     "description": "The user hands in (submits) one of their own tasks as finished, with an optional note or link.",
+     "inputSchema": {"type": "object", "properties": {
+         "task": {"type": "string", "description": "Task id (e.g. a012) or its title, copied from the user"},
+         "note": {"type": "string", "description": "Note about the work copied from the user, or \"nothing\""},
+         "link": {"type": "string", "description": "A link (URL) copied from the user, or \"nothing\""}},
+         "required": ["task"]}},
 ]
 
 
@@ -390,7 +408,11 @@ def team_numbers(group_id: str, now: str = None) -> dict:
     return result
 
 
+CACHE_SOURCES = ["assignment", "user_assignment", "group", "group_assignment", "account"]   # 這些檔案沒變就用快取
+
+
 @_safe
+@result_cache.cached("team_status", CACHE_SOURCES)
 def team_status(args: dict) -> dict:
     user = _who()
     group_id = state_store.current_group()               # 小組是登入時選的，看不到別組
@@ -429,6 +451,7 @@ def team_status(args: dict) -> dict:
 
 
 @_safe
+@result_cache.cached("get_contribution", CACHE_SOURCES)
 def get_contribution(args: dict) -> dict:
     group_id = state_store.current_group()
     notify.progress("統計每個人批准的工作和會議成果")
@@ -450,5 +473,81 @@ def get_contribution(args: dict) -> dict:
                          display="\n".join(lines + ["-" * 40]), input_summary="查小組貢獻度", arguments=args)
 
 
+KIND_TEXT = {"task": "工作", "report": "會議成果"}
+
+
+def approval_item(a: dict) -> dict:
+    """一件等批准的事，給聊天看的欄位 (批准模式每一件都顯示這些)"""
+    people = database.people_of(a["id"])
+    return {"id": a["id"], "title": a["title"], "kind": KIND_TEXT.get(a.get("kind"), a.get("kind")),
+            "people": [_name(u) for u in people] or [_name(a["created_by"])],
+            "submitted_at": a.get("submitted_at") or "", "on_time": a.get("on_time") is not False,
+            "due": a.get("due") or a.get("report_due") or "", "outcome": a.get("outcome") or "", "link": a.get("link") or ""}
+
+
+def approval_lines(item: dict) -> list:
+    """一件等批准的事排成幾行 (pending_approvals 和批准模式共用)"""
+    lines = [f"「{item['title']}」({item['kind']}，{item['id']})",
+             f"交的人：{'、'.join(item['people'])}",
+             f"交的時間：{item['submitted_at'] or '不知道'}" + ("" if item["on_time"] else " (遲交)")]
+    if item["outcome"]:
+        lines.append(f"內容：{item['outcome']}")
+    if item["link"]:
+        lines.append(f"連結：{item['link']}")
+    return lines
+
+
+def _approval_list(tool: str, args: dict) -> dict:
+    user = _who()
+    group_id = state_store.current_group()
+    notify.progress("找出等你批准的工作和會議成果")
+    items = [approval_item(a) for a in account.pending_approvals(user, group_id)]
+    lines = [f"等你批准的有 {len(items)} 件" + ("" if items else "，沒有要批改的")]
+    for n, item in enumerate(items, 1):
+        lines += [f"{n}. " + approval_lines(item)[0]] + [f"   {x}" for x in approval_lines(item)[1:]]
+    if items and tool == "pending_approvals":
+        lines.append("要一件一件批准，可以說「全部批准」")
+    return make_envelope(AGENT, tool, data={"items": items}, display="\n".join(lines),
+                         input_summary="看等批准的", arguments=args)
+
+
+@_safe
+@result_cache.cached("pending_approvals", CACHE_SOURCES)
+def pending_approvals(args: dict) -> dict:
+    return _approval_list("pending_approvals", args)
+
+
+@_safe
+def approve_pending(args: dict) -> dict:
+    """批准模式的清單 (不快取：一定要拿最新的)；真正批准是 chat_service 一件一件呼叫 review_report"""
+    return _approval_list("approve_pending", args)
+
+
+@_safe
+def submit_work(args: dict) -> dict:
+    user = _who()
+    group_id = state_store.current_group()
+    key = str(none_if_missing(args.get("task")) or "").strip()
+    mine = [a for a in database.assignments_of_user(user)
+            if a.get("group_id") == group_id and a.get("kind") == "task" and a.get("status") not in APPROVED
+            and a.get("status") != "pending_review"]
+    found = [a for a in mine if a["id"] == key] or [a for a in mine if key and (key in a["title"] or a["title"] in key)]
+    if len(found) != 1:
+        lines = [f"{a['id']} | {a['title']} | 期限 {a.get('due') or '沒有'}" for a in mine[:10]] or ["(你沒有要交的工作)"]
+        return make_envelope(AGENT, "submit_work", status="needs_clarification",
+                             display="要交哪一件？你還沒交的工作：\n" + "\n".join(lines), arguments=args)
+    notify.progress("交出去，通知可以批准的人")
+    result = submit_task(user, found[0]["id"], args.get("note"), args.get("link"))
+    task = result["task"]
+    lines = [f"已交出「{task['title']}」" + ("" if result["on_time"] else " (過了期限，算遲交)")]
+    if result["approved"]:
+        lines.append("你是組長，直接算批准")
+    else:
+        lines.append(f"等 {'、'.join(_name(a) for a in result['approvers'])} 批准，批准後才會算進貢獻度")
+    return make_envelope(AGENT, "submit_work", data={"task": task, "on_time": result["on_time"]},
+                         display="\n".join(lines), input_summary=f"交工作 {task['id']}", arguments=args)
+
+
 HANDLERS = {"report_done": report_done, "review_report": review_report, "team_status": team_status,
-            "get_contribution": get_contribution}
+            "get_contribution": get_contribution, "pending_approvals": pending_approvals,
+            "approve_pending": approve_pending, "submit_work": submit_work}

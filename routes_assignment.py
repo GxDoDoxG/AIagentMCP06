@@ -4,7 +4,8 @@ routes_assignment.py  日曆、那天的事、新增修改刪除、交成果、�
   /main                     main.html 日曆：我的 / 小組 (勾選要看誰) / 查別人；還沒選小組時先選
   /api/events               日曆資料 (FullCalendar 用的 JSON)：?start=&end=&view=me|group|person&people=帳號名,...
   /api/free                 勾選的人都有空的時段 (JSON)：?start=&end=&people=&from=&to=&min=
-  /day/<YYYY-MM-DD>         assignment.html 那天的事 (紅、黃、綠、個人、沒空的順序)
+  /day/<YYYY-MM-DD>         assignment.html 那天的事 (紅、黃、綠、個人、沒空的順序)；?people=帳號名,... 看別人的那天
+                            (日曆「小組」「查別人」點事情進來；只顯示你能做的按鈕，交成果、改狀態這種別人的事用不到的不顯示)
   /assignment/new           assignment_form.html 新增 (行程 / 會議 / 沒空 / 工作，可以重複)
   /assignment/<id>/edit     修改：整串 / 只這一次 / 這天之後
   /assignment/<id>/delete   刪除：整串 / 只這一次 / 這天之後
@@ -117,30 +118,44 @@ def api_free():
     return jsonify(schedule.not_past(slots, minutes))
 
 
+def _day_people(value: str) -> list:
+    """那天的事要看誰：?people=帳號名,... (要是看得到行事曆的人)；沒給就是自己"""
+    owners = ids_from_accounts([a for a in (value or "").split(",") if a.strip()]) or [me()]
+    for owner in owners:
+        if not account.can_view_calendar(me(), owner):
+            raise account.NotAllowed("只能看同一組的人的行事曆")
+    return list(dict.fromkeys(owners))
+
+
 @bp.route("/day/<date>")
 @login_required
 def day(date):
     first = schedule.parse_time(date).date()
     nxt = (first + timedelta(days=1)).isoformat()
-    items = account.calendar_events(me(), [me()], first.isoformat(), nxt)
-    items += _due_items(me(), [me()], first.isoformat(), nxt)
+    owners = _day_people(request.args.get("people"))
+    items = account.calendar_events(me(), owners, first.isoformat(), nxt)
+    items += _due_items(me(), owners, first.isoformat(), nxt)
     items.sort(key=lambda a: (a.get("busy", False), LEVEL_ORDER.get(a.get("level"), 3), a.get("start") or ""))
     now = schedule.format_time(datetime.now())
     rows = []
     for a in items:
-        record = database.get_assignment(a["id"]) or a
+        record = a if a.get("busy") else (database.get_assignment(a["id"]) or a)   # 別人的私事：只用「沒空」那份
         group = database.get_group(a["group_id"]) if a.get("group_id") else None
         joined = me() in database.people_of(a["id"])
         can_submit = joined and (
             (a.get("kind") == "task" and record.get("status") not in ("pending_review", *reports.APPROVED))
             or (a.get("kind") == "meeting" and record.get("needs_report") and not record.get("report_id")
                 and (a.get("end") or "") <= now))
-        rows.append({"item": a, "record": record, "group": group, "can_edit": account.can_edit(me(), record),
+        rows.append({"item": a, "record": record, "group": group,
+                     "can_edit": not a.get("busy") and account.can_edit(me(), record),
                      "can_status": joined and record.get("kind") == "task", "can_submit": can_submit,
-                     "people": database.people_of(a["id"]),
+                     "people": database.people_of(a["id"]), "owners": a.get("owners") or [],
                      "time": schedule.clock(a["start"], a["end"]) if a.get("start") else f"期限 {a.get('due')}"})
+    others = [o for o in owners if o != me()]
+    view = request.args.get("view") if request.args.get("view") in ("group", "person") else "me"
     return render_template("assignment.html", date=first.isoformat(), rows=rows, kind_names=KIND_NAMES,
-                           status_names=STATUS_NAMES, edit_statuses=EDIT_STATUSES)
+                           status_names=STATUS_NAMES, edit_statuses=EDIT_STATUSES, owners=owners, others=others,
+                           back_url=url_for("assignment.main", view=view))
 
 
 def _form_fields(form) -> dict:

@@ -10,14 +10,18 @@
       "_who": "Logged-in user or error.",
       "_safe": "Wrap a handler so rule errors return an error envelope.",
       "_waiting_meetings": "Meetings of the user waiting for a report.",
-      "_pick_meeting": "Match meetings by title and people."
+      "_pick_meeting": "Match meetings by title and people.",
+      "_approval_list": "Shared body of pending_approvals and approve_pending."
     }
   },
   "zh": {
     "description": "交成果、批准、小組貢獻度 (網頁和 MCP 共用；progress_server 的三個工具也在這裡)。\n組長交的直接批准；組員交的送審，紅色教授批准、黃綠組長或教授；不能批准自己的。貢獻度：準時 1 分，遲交工作 0.5、會議成果 0.8，百分比加起來 100%。",
     "details": [
       "會議結束後 3 天內要回報 (meeting_fields)；工作的期限是 due",
-      "交成果的內容、連結都可以不填，只是紀錄和通知"
+      "交成果的內容、連結都可以不填，只是紀錄和通知",
+      "pending_approvals：列出等你批准的；approve_pending：回傳同一份清單 (不快取)，chat_service 接著進批准模式一件一件問 y / n",
+      "submit_work：在聊天裡交自己負責的工作 (可以附說明、連結)，用的是 submit_task",
+      "team_status、get_contribution、pending_approvals 的結果存在 result_cache (CACHE_SOURCES 這些檔案沒變就直接用)"
     ],
     "internal": {
       "_now": "現在時間",
@@ -27,7 +31,8 @@
       "_who": "登入的人；沒登入丟錯誤",
       "_safe": "包住工具，規則錯誤回傳錯誤信封",
       "_waiting_meetings": "這個人還沒回報的會議",
-      "_pick_meeting": "用標題和參加的人找會議"
+      "_pick_meeting": "用標題和參加的人找會議",
+      "_approval_list": "pending_approvals 和 approve_pending 共用：找出等你批准的，排成文字"
     }
   },
   "functions": [
@@ -556,6 +561,178 @@
         "steps": [],
         "notes": [],
         "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "pending_approvals",
+      "category": "approval",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "List items waiting for the user's approval.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "列出等你批准的工作和會議成果 (account.pending_approvals)：誰交的、什麼時候、內容、連結、有沒有遲交。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [
+          "結果存在 result_cache"
+        ],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "approve_pending",
+      "category": "approval",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Start approval mode: go through pending items one by one.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "批准模式的清單：跟 pending_approvals 一樣但不快取；真正的批准是 chat_service.approval_mode 一件一件呼叫 review_report。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "submit_work",
+      "category": "task",
+      "writes": true,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Hand in one of the user's own tasks with an optional note or link.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "交工作：找自己負責、還沒交的工作 (編號或標題)，呼叫 submit_task；組長交的直接批准，其他人送審並通知可以批准的人。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "approval_item",
+      "category": "approval",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "object",
+            "description": "Assignment"
+          }
+        },
+        "required": [
+          "a"
+        ]
+      },
+      "llm": {
+        "description": "One pending item as display fields.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "一件等批准的事整理成聊天要顯示的欄位 (標題、種類、交的人、時間、準時、內容、連結)",
+        "params": {
+          "a": "事情 (database 的格式)"
+        },
+        "returns": "dict",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "approval_lines",
+      "category": "approval",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "item": {
+            "type": "object",
+            "description": "approval_item result"
+          }
+        },
+        "required": [
+          "item"
+        ]
+      },
+      "llm": {
+        "description": "Display lines of one pending item.",
+        "returns": "list"
+      },
+      "zh": {
+        "description": "一件等批准的事排成幾行",
+        "params": {
+          "item": "approval_item 的結果"
+        },
+        "returns": "list[str]",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
       }
     }
   ]

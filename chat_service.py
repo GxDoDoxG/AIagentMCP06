@@ -10,6 +10,12 @@ team_client.py 不動。這裡用的都是組員原本的函式：
      LLM 填的參數先檢查代號 (check_codes)，再換回名字交給 server；LLM 寫的文字也換回名字
   3. 告訴 server 是哪一組、誰：參數裡加 _group_id、_actor (不是 LLM 填的；server 用 state_store.begin 拿出來)
   4. 每一步印出做到哪、用了什麼、花了幾秒
+  5. 兩段式選工具 (像 api_qa)：第 1 段 LLM 先選類別 (new_tools.CATEGORIES)，第 2 段只給這些類別的工具；temperature=0
+  6. 選擇快取 (DECISIONS)：同一個人、同一組、同一天問一模一樣的話，而且上次選的都是查詢的工具 → 直接用上次的選擇，
+     不用再問 LLM (寫入的工具每次都重新問)；進度摘要 (SUMMARIES) 資料和問題都一樣也直接用上次寫的
+  7. 二次確認 (new_tools.second_confirm)、要密碼的工具另外問密碼 (ask_secret，畫面上是 ***，不經過 AI)
+  8. 批准模式 (approve_pending)：一件一件問 y / n，n 再問理由；沒回答或打別的就暫停
+  9. 換小組、建立小組成功 → 這個聊天換到那一組 (網頁由 routes_mcp 換 session)
 資料都在 database (data/ 資料夾)；還沒有帳號和小組時，先跑 python setup_group.py (或 --demo)。
 
 網頁之後可以這樣用 (routes_mcp.py)：
@@ -23,10 +29,14 @@ import asyncio
 import copy
 import getpass
 import io
+import json
 import os
 import re
 import time
+import types
+from collections import OrderedDict
 from contextlib import AsyncExitStack, redirect_stdout
+from datetime import date
 
 import account
 import answer_words
@@ -45,12 +55,30 @@ import write_guard
 from write_guard import check_user_input, guard_tool_call, scan_object_for_injection, verify_write_intent
 
 CONTEXT_BLOCK = re.compile(r"<project_state_data>.*?</project_state_data>", re.S)   # 系統提示裡的團隊資料
+TEMPERATURE = 0                                      # 選工具不要隨機：同一句話每次選得一樣
+DECISIONS = OrderedDict()                            # 選擇快取：(使用者, 小組, 日期, 原話) → [(工具, 參數 JSON)]
+SUMMARIES = OrderedDict()                            # 進度摘要快取：(原話, 進度資料) → 摘要
+CACHE_MAX = 300
+
+
+def _remember(cache: OrderedDict, key, value):
+    cache[key] = value
+    cache.move_to_end(key)
+    while len(cache) > CACHE_MAX:
+        cache.popitem(last=False)
+
+
+def _call(name: str, arguments: str):
+    """做一個跟 LLM 回傳的 tool_call 一樣格式的物件 (快取、關鍵字用)"""
+    return types.SimpleNamespace(function=types.SimpleNamespace(name=name, arguments=arguments))
 
 
 class ChatService:
-    def __init__(self, user_id: str = None, group_id: str = None, show=print, ask=input, web: bool = False):
+    def __init__(self, user_id: str = None, group_id: str = None, show=print, ask=input, web: bool = False,
+                 ask_secret=None):
         self.user_id, self.group_id = user_id, group_id
         self.show, self.ask = show, ask                 # show：印進度；ask：要問使用者時 (precheck、write_guard)
+        self.ask_secret = ask_secret or (ask if web else getpass.getpass)   # 問密碼：打的字不顯示
         self.web = web                                  # 是不是網頁 (寫入前的確認文字網頁和命令列一樣，都放在問題裡)
         self.routes, self.llm_tools, self.has_assign = {}, [], False
 
@@ -70,12 +98,12 @@ class ChatService:
         """有選小組才換代號、才告訴 server 是哪一組 (沒登入時 server 用預設那組)"""
         return bool(self.group_id)
 
-    def prompt(self, user_input: str) -> str:
+    def prompt(self, user_input: str, offered=None) -> str:
         """
         系統提示：用組員的 system_prompt；database 模式把裡面的團隊資料換成「這次聊天的這組」
-        (system_prompt 拿的是預設那組，有好幾組時可能不是這組)
+        (system_prompt 拿的是預設那組，有好幾組時可能不是這組)；offered：這次給 LLM 的工具 (路由說明只留這些的)
         """
-        text = system_prompt(self.has_assign, user_input) + "\n" + new_tools.routing_text()
+        text = system_prompt(self.has_assign, user_input) + "\n" + new_tools.routing_text(offered)
         if self.uses_database() and CONTEXT_BLOCK.search(text):
             fresh = CONTEXT_BLOCK.search(format_project_context(state_store.state_of_group(self.group_id)))
             if fresh:
@@ -117,28 +145,74 @@ class ChatService:
             self.step(steps, "名字換代號 (name_mask)", started,
                       f"換了 {len(name_mask.mentioned(user_input, table))} 個名字")
 
-        started = time.perf_counter()                                     # 3. LLM 選工具
-        prompt = self.prompt(user_input)
-        if table:
-            prompt = name_mask.mask(prompt, table)                        # 團隊資料裡的名字也換掉
-        response = await asyncio.to_thread(
-            llm.chat.completions.create, model=MODEL_NAME,
-            messages=[{"role": "system", "content": prompt}, {"role": "user", "content": masked}],
-            tools=self.llm_tools, tool_choice="auto", max_tokens=1024)
-        msg = response.choices[0].message
-        chosen = [tc.function.name for tc in msg.tool_calls or []]
-        self.step(steps, "LLM 選工具", started, "、".join(chosen) or "沒有選工具")
+        key = self.decision_key(user_input)                               # 3. 選工具：先看選擇快取
+        started = time.perf_counter()
+        msg = None
+        if key in DECISIONS:
+            DECISIONS.move_to_end(key)
+            calls = [_call(name, arguments) for name, arguments in DECISIONS[key]]
+            self.step(steps, "LLM 選工具", started,
+                      f"[快取] 一樣的問題，用上次選的：{'、'.join(c.function.name for c in calls)}")
+        else:
+            kinds, offered = await self.pick_kinds(masked, steps)        # 第 1 段：類別
+            started = time.perf_counter()                                 # 第 2 段：只給這些類別的工具
+            prompt = self.prompt(user_input, [t["function"]["name"] for t in offered])
+            if table:
+                prompt = name_mask.mask(prompt, table)                    # 團隊資料裡的名字也換掉
+            response = await asyncio.to_thread(
+                llm.chat.completions.create, model=MODEL_NAME, temperature=TEMPERATURE,
+                messages=[{"role": "system", "content": prompt}, {"role": "user", "content": masked}],
+                tools=offered, tool_choice="auto", max_tokens=1024)
+            msg = response.choices[0].message
+            calls = list(msg.tool_calls or [])
+            detail = "、".join(tc.function.name for tc in calls) + f" (這次給 {len(offered)} 個工具)"
+            if not calls:                                                 # LLM 沒選：照關鍵字找查詢的工具
+                hit = new_tools.keyword_tool(user_input, self.routes)
+                calls = [hit] if hit else []
+                detail = f"沒有選工具 → 照關鍵字用 {hit.function.name}" if hit else "沒有選工具"
+            self.step(steps, "LLM 選工具", started, detail)
+            if calls and all(c.function.name in new_tools.READ_TOOLS for c in calls):   # 只有查詢才存
+                _remember(DECISIONS, key, [(c.function.name, c.function.arguments) for c in calls])
 
-        if not msg.tool_calls:
-            text = name_mask.unmask(msg.content or "", table) if table else (msg.content or "")
+        if not calls:
+            text = (msg.content or "") if msg else ""
+            text = name_mask.unmask(text, table) if table else text
             return {"reply": new_tools.NOT_SUPPORTED, "llm_text": text, "results": [], "steps": steps, "notes": notes}
-        results = [await self.run_tool(tc, user_input, masked, table, steps) for tc in msg.tool_calls]
-        return {"reply": "", "results": results, "steps": steps, "notes": notes}
+        results = [await self.run_tool(tc, user_input, masked, table, steps) for tc in calls]
+        switched = next((r["switch_group"] for r in results if r.get("switch_group")), None)
+        return {"reply": "", "results": results, "steps": steps, "notes": notes, "switch_group": switched}
+
+    def decision_key(self, user_input: str) -> tuple:
+        """選擇快取的鑰匙：同一個人、同一組、同一天 (「明天」每天不一樣)、一模一樣的話 (空白、大小寫不算)"""
+        return (self.user_id, self.group_id, date.today().isoformat(), re.sub(r"\s+", " ", user_input.strip().lower()))
+
+    async def pick_kinds(self, masked: str, steps: list) -> tuple:
+        """
+        兩段式的第 1 段：LLM 只看類別的說明，選要哪幾類 → 回傳 (類別, 第 2 段要給的工具)。
+        LLM 回答看不懂或沒選 → 全部的工具都給 (跟以前一樣，不會因為第 1 段選錯就做不了)
+        """
+        started = time.perf_counter()
+        try:
+            response = await asyncio.to_thread(
+                llm.chat.completions.create, model=MODEL_NAME, temperature=TEMPERATURE, max_tokens=100,
+                messages=[{"role": "system", "content": new_tools.ROUTE_KINDS},
+                          {"role": "user", "content": new_tools.kinds_question(masked)}])
+            reply = response.choices[0].message.content or ""
+        except Exception as e:                                            # 第 1 段失敗：第 2 段給全部，錯誤留給第 2 段報
+            reply = ""
+            self.show(f"  [第 1 段] 選類別失敗 ({e})，改給全部的工具")
+        kinds = new_tools.pick_kinds(reply)
+        offered = new_tools.tools_for(kinds, self.llm_tools)
+        detail = ("、".join(kinds) if kinds else "看不懂或沒選，給全部的工具") + f" → {len(offered)} 個工具"
+        self.step(steps, "LLM 選類別 (第 1 段)", started, detail)
+        return kinds, offered
 
     def guard(self, name: str, args: dict, user_input: str, can_back: bool = False):
         """
         寫入保護：檢查還是交給組員的 write_guard，但問使用者的話換成看得懂的
         (要做什麼、名字用「帳號名 (姓名)」，問同不同意)，不再問「確定要寫入 database 嗎」。
+        有 new_tools.edit_field 的工具 (公告內容、標題…)：同意嗎 時打 y、b、n 以外的字 → 當成新的內容，
+        再用「輸入是「…」，是否正確？」確認一次，然後回到同意嗎 (跟其他確認一樣的格式)
         會被擋下來的 (提示注入、只是打招呼、嚴格模式有提醒) 直接交給 write_guard，不用問
         can_back：剛才問過使用者問題 → 回答 b (answer_words.BACK) 回傳 new_tools.GO_BACK，讓 run_tool 重問
         """
@@ -146,9 +220,18 @@ class ChatService:
         strict = os.getenv("WRITE_GUARD_MODE", "confirm").strip().lower() == "strict"
         if intent is None or scan_object_for_injection(args) or intent.hard_block_reason or (strict and intent.warnings):
             return guard_tool_call(name, args, user_input, input_fn=self.ask)
-        answer = self.ask(new_tools.confirm_text(name, args, self.user_id, self.group_id, intent.warnings, can_back))
-        if can_back and answer_words.word(answer) in answer_words.BACK:
-            return new_tools.GO_BACK
+        edit = new_tools.edit_field(name)                       # 公告內容、標題…：同意嗎 時可以直接打新的
+        while True:
+            answer = self.ask(new_tools.confirm_text(name, args, self.user_id, self.group_id, intent.warnings, can_back))
+            w = answer_words.word(answer)
+            if can_back and w in answer_words.BACK:
+                return new_tools.GO_BACK
+            if edit and w and not new_tools.agreed(answer) and w not in answer_words.REFUSE:
+                value = new_tools.confirm_typed(self.ask, str(answer).strip(), edit[1])   # 再確認一次新打的
+                if value is not None:                           # n：不換，回到同意嗎
+                    args[edit[0]] = value
+                continue
+            break
         with redirect_stdout(io.StringIO()):                    # write_guard 會 print 工程師版的預覽，不給使用者看
             return guard_tool_call(name, args, user_input,
                                    input_fn=lambda question: "y" if new_tools.agreed(answer) else "n")
@@ -169,6 +252,7 @@ class ChatService:
         """一個工具呼叫：檢查代號 → 換回名字 → precheck → write_guard → 執行 → postcheck → 紀錄"""
         name = tc.function.name
         args = parse_tool_arguments(tc.function.arguments)
+        args, unwrapped = new_tools.clean_args(args)                     # AI 多包一層的參數 (\\uXXXX、字串裡的清單) 解開
         session = self.routes.get(name)
         if session is None:
             return {"tool": name, "status": "error", "header": "這個功能現在用不了，請稍後再試"}
@@ -184,10 +268,16 @@ class ChatService:
                         "header": "AI 弄錯了人 (提到不在這組的人)，這次沒有執行，請再說一次"}
             args = name_mask.unmask_data(args, table)                     # 現在的 server 收名字
         self.show(f"  [AI called] {name} {args}")
+        if unwrapped:
+            self.show("  [整理] AI 把參數多包了一層 (中文變成 \\uXXXX 或清單變成字串)，已經解開")
         me = table["ids"].get(self.user_id) if table else None
         args, me_note = new_tools.fill_me(name, args, me)               # 「我」、沒說是誰 → 說話的人
         if me_note:
             self.show(f"  [我] {me_note}")
+        stop = new_tools.stop_early(name, args, self.group_id, self.user_id)   # 例如組長反映自己：一開始就說
+        if stop:
+            self.step(steps, f"不用執行 {name}", started, stop)
+            return {"tool": name, "status": "blocked", "header": f"[已阻擋] {stop}"}
         me_text = f"\n{me}" if me_note else ""                          # precheck 要名字出現在原話：說話的人也算有來源
 
         args, note = new_tools.fill_periods(name, args, user_input)       # 早上、中午… 沒說幾點：換成預設時段
@@ -202,8 +292,9 @@ class ChatService:
                 return self.ask(question)
 
             def ask(question):                                            # precheck 問的：打了字再確認一次；回答「中午」也看得懂
-                me_here = me if new_tools.name_question(name, question) else None   # 問人名時回答「我」= 說話的人
-                answer = new_tools.ask_checked(ask_user, new_tools.plain(question), me_here)   # 「模型填」換成看得懂的話
+                kind = new_tools.question_kind(name, question)            # 人名、時間…：回答「我」、「後天晚上」看得懂
+                me_here = me if kind in ("name", "names") else None
+                answer = new_tools.ask_checked(ask_user, new_tools.plain(question), me_here, kind)   # 「模型填」換成看得懂的話
                 answers.append(answer)
                 return new_tools.with_clock(answer)
 
@@ -246,14 +337,23 @@ class ChatService:
             if (decision.envelope or {}).get("data", {}).get("cancelled"):
                 return {"tool": name, "status": "cancelled", "header": "已取消，沒有做任何變更"}
             return {"tool": name, "status": "blocked", "header": f"[已阻擋] {new_tools.plain(decision.reason)}"}
-        confirmed = new_tools.second_confirm(name, args, self.group_id, self.ask)   # 換組長：再選一次
+        confirmed = new_tools.second_confirm(name, args, self.group_id, self.ask, self.user_id)   # 二次確認
         if confirmed is None:
             self.step(steps, f"二次確認 {name}", started, "取消")
-            return {"tool": name, "status": "cancelled", "header": "沒有選新組長，已取消，沒有做任何變更"}
+            return {"tool": name, "status": "cancelled", "header": "二次確認沒有通過，已取消，沒有做任何變更"}
+        if name in new_tools.SECOND_CONFIRM or name in new_tools.PICK_AGAIN:
+            self.step(steps, f"二次確認 {name}", started, "通過")
         args = confirmed
+        secret = None
+        if name in new_tools.SECRET_TOOLS:                                # 密碼另外問 (不經過 AI、不印出來)
+            secret = self.ask_password()
+            if secret is None:
+                return {"tool": name, "status": "cancelled", "header": "沒有輸入密碼，已取消，沒有做任何變更"}
 
         if self.uses_database():
             args = {**args, "_group_id": self.group_id, "_actor": self.user_id}
+        if secret is not None:
+            args["_secret"] = secret                                      # server 第一行就拿掉，信封、紀錄裡都不會有
         async def progress(done, total, message):                         # server 送來的進度通知 (notify.py)
             self.show(f"      [{name}] {message or done}")
 
@@ -274,14 +374,29 @@ class ChatService:
         env.setdefault("meta", {})["postcheck"] = check.to_log()
         self.step(steps, "執行後檢查 (postcheck)", started, f"{len(check.warnings)} 個提醒")
 
+        if name == "approve_pending" and env["status"] == "ok":         # 批准模式：一件一件問
+            env["display"] = await self.approval_mode(env["data"].get("items") or [], steps, user_input, masked, table)
+        switched = None
+        new_group = (env.get("data") or {}).get("switch_group") if env["status"] == "ok" else None
+        if new_group:                                                     # 換小組、建立小組：這個聊天換到那一組
+            self.group_id = new_group
+            switched = {"id": new_group, "name": env["data"].get("group_name") or ""}
+            self.show(f"  [換小組] 接下來在「{switched['name']}」")
+
         summary = None
         if env["tool"] == "get_progress_report" and env["status"] == "ok":
             started = time.perf_counter()
             data = name_mask.mask_data(env, table) if table else env      # 進度資料裡的名字也換掉再給 LLM
-            summary = await asyncio.to_thread(summarize, masked, data)
+            key = (masked, json.dumps(data.get("data"), sort_keys=True, ensure_ascii=False, default=str))
+            if key in SUMMARIES:                                          # 問題和資料都一樣：用上次寫的摘要
+                summary = SUMMARIES[key]
+                self.step(steps, "LLM 寫進度摘要", started, "[快取] 問題和資料都沒變，用上次寫的")
+            else:
+                summary = await asyncio.to_thread(summarize, masked, data)
+                _remember(SUMMARIES, key, summary)
+                self.step(steps, "LLM 寫進度摘要", started)
             summary = name_mask.unmask(summary, table) if table else summary
             env["data"]["summary"] = summary
-            self.step(steps, "LLM 寫進度摘要", started)
         if issues:
             env.setdefault("meta", {})["precheck"] = [i.to_log() for i in issues]
             env["warnings"].append(f"pre-check 修正了 {len(issues)} 個欄位")
@@ -289,7 +404,86 @@ class ChatService:
         found = (env.get("data") or {}).get("charts") if env["status"] == "ok" else None   # MCP 工具回傳的圖表
         return {"tool": name, "status": env["status"], "header": check.header, "display": env["display"],
                 "warnings": env["warnings"], "summary": summary, "format_problems": check_envelope(env),
-                "charts": found if isinstance(found, list) else []}
+                "charts": found if isinstance(found, list) else [], "switch_group": switched}
+
+    def ask_password(self):
+        """問兩次新密碼 (ask_secret：畫面上不顯示)；一樣就回傳，Enter、取消或三次都不行回傳 None。密碼不給 AI、不印出來"""
+        note = ""
+        for _ in range(3):
+            first = self.ask_secret(f"{note}[密碼] 請輸入新密碼 (至少 {account.MIN_PASSWORD} 個字；畫面上不會顯示，"
+                                    f"也不會傳給 AI；直接按 Enter 取消)\n> ") or ""
+            if not first.strip() or answer_words.word(first) in answer_words.CANCEL:
+                return None
+            if len(first) < account.MIN_PASSWORD:
+                note = f"(太短了，至少 {account.MIN_PASSWORD} 個字) "
+                continue
+            if (self.ask_secret("[密碼] 再輸入一次確認\n> ") or "") == first:
+                return first
+            note = "(兩次不一樣，請重新輸入) "
+        return None
+
+    async def approval_mode(self, items: list, steps: list, user_input: str, masked: str, table) -> str:
+        """
+        批准模式：等批准的一件一件問 (格式跟寫入前確認一樣)。
+          y → 批准；n → 問理由 (直接 Enter 沒有理由；有打字就再確認一次，跟 precheck 的確認一樣) 再退回
+          沒輸入或打別的 → 暫停 (前面批准、退回的已經存了，不會變)
+        回傳給使用者看的結果
+        """
+        if not items:
+            return "沒有等你批准的，不用批改"
+        session = self.routes.get("review_report")
+        if session is None:
+            return "批准的功能現在用不了，請稍後再試"
+        done = {"approved": [], "rejected": [], "skipped": [], "failed": []}
+        paused = None
+        for n, item in enumerate(items, 1):
+            answer = answer_words.word(self.ask(new_tools.approval_question(item, n, len(items))))
+            if answer in answer_words.YES:
+                approve, comment = True, "nothing"
+            elif answer in answer_words.NO:
+                reason = (self.ask(new_tools.REJECT_REASON) or "").strip()
+                if answer_words.word(reason) in answer_words.CANCEL:
+                    done["skipped"].append(item)
+                    continue
+                if reason:
+                    reason = new_tools.confirm_typed(self.ask, reason, "退回的理由")
+                    if reason is None:                                    # 理由確認時打 n：這件先不退回
+                        done["skipped"].append(item)
+                        continue
+                approve, comment = False, reason or "nothing"
+            else:
+                paused = n
+                break
+            args = {"report": item["id"], "approve": approve, "comment": comment}
+            if self.uses_database():
+                args.update(_group_id=self.group_id, _actor=self.user_id)
+            started = time.perf_counter()
+            try:
+                env = parse_envelope((await session.call_tool("review_report", arguments=args)).model_dump(by_alias=True))
+            except Exception as e:
+                env = {"status": "error", "display": str(e)}
+            self.step(steps, f"執行 review_report {item['id']}", started, env.get("status", ""))
+            self.usage("review_report", env.get("status", ""), started)
+            if env.get("status") == "ok":
+                self.log(env, user_input, masked, table)
+                done["approved" if approve else "rejected"].append({**item, "comment": None if comment == "nothing" else comment})
+            else:
+                done["failed"].append({**item, "comment": env.get("display")})
+        title = lambda x: f"「{x['title']}」"
+        lines = [f"批准模式{'暫停了 (第 ' + str(paused) + ' 件沒有回答 y 或 n)' if paused else '結束'}"]
+        if done["approved"]:
+            lines.append(f"批准 {len(done['approved'])} 件：" + "、".join(title(x) for x in done["approved"]))
+        if done["rejected"]:
+            lines.append(f"退回 {len(done['rejected'])} 件：" + "、".join(
+                title(x) + (f" (理由：{x['comment']})" if x["comment"] else "") for x in done["rejected"]))
+        if done["skipped"]:
+            lines.append(f"跳過 {len(done['skipped'])} 件 (沒有退回，還在等批准)：" + "、".join(title(x) for x in done["skipped"]))
+        if done["failed"]:
+            lines.append("沒有成功：" + "、".join(f"{title(x)} ({x['comment']})" for x in done["failed"]))
+        left = len(items) - (paused - 1 if paused else len(items))
+        if left:
+            lines.append(f"還有 {left} 件沒處理，要繼續就再說「全部批准」")
+        return "\n".join(lines)
 
 
 def format_result(result: dict, text_charts: bool = True) -> str:
@@ -329,10 +523,10 @@ def login_cli():
         print("帳號或密碼錯誤")
     else:
         return None, None
-    groups = database.groups_of_user(user["id"])
-    if not groups:
-        print(f"{user['name']} 還沒有小組，先不換代號")
-        return user["id"], None
+    groups = database.list_groups() if account.is_admin(user["id"]) else database.groups_of_user(user["id"])
+    if not groups:                                       # 至少要先進一個小組才能用聊天 (建小組、加組員都在網頁)
+        print(f"{user['name']} 還沒有小組，要先在網頁建立小組或請組長把你加進去，才能用聊天")
+        raise SystemExit(1)
     if len(groups) == 1:
         group = groups[0]
     else:
@@ -360,7 +554,10 @@ async def main():
             if not user_input:
                 continue
             try:
-                print(format_result(await service.handle(user_input)))
+                result = await service.handle(user_input)
+                print(format_result(result))
+                if result.get("switch_group"):
+                    print(f"  (現在的小組：{result['switch_group']['name']})")
             except Exception as e:
                 print(f"\n[Error] {e}")
     print("\nGoodbye!")

@@ -6,19 +6,23 @@
       "_Connections": "Shared MCP connections in a background asyncio loop.",
       "_Proxy": "Call a shared session from another thread.",
       "_Job": "One user's running chat turn.",
-      "_run_job": "Run ChatService.handle for a job."
+      "_run_job": "Run ChatService.handle for a job.",
+      "_switch_group": "Apply a chat group switch to the session."
     }
   },
   "zh": {
     "description": "聊天頁：前端每 0.5 秒輪詢進度、中途的問題、結果。\n全部 server 只連一次大家共用；每一句在自己的執行緒跑，ask 等回答不會卡住別人 (_Proxy 把呼叫交給共用連線)。",
     "details": [
-      "ask 最多等 5 分鐘，逾時當作取消；同一個人一次只能跑一句"
+      "ask 最多等 5 分鐘，逾時當作取消；同一個人一次只能跑一句",
+      "問密碼：_Job.ask_secret 讓 poll 回傳 secret=true，網頁回答框變成密碼框、不記歷史；回答用完就清掉",
+      "換小組、建立小組：結果有 switch_group 時，poll (有 request 才能改 session) 用 _switch_group 檢查後換 session 的小組"
     ],
     "internal": {
       "_Connections": "共用的 MCP 連線 (背景執行緒裡的 asyncio 迴圈)",
       "_Proxy": "在別的執行緒呼叫共用連線的 call_tool",
       "_Job": "一個使用者正在跑的那一句",
-      "_run_job": "在執行緒裡跑 ChatService.handle，結果存進 job"
+      "_run_job": "在執行緒裡跑 ChatService.handle，結果存進 job",
+      "_switch_group": "聊天裡換了小組 → 檢查能不能進那組，再換 session 的 group_id (只換一次)"
     }
   },
   "functions": [

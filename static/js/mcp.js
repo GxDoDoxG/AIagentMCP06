@@ -1,5 +1,5 @@
 // mcp.js  聊天頁：送出 → 每 0.5 秒問一次進度 (console)、中途的問題、最後的結果
-//         ↑ ↓ (按鈕或鍵盤)：叫出之前送出的句子
+//         ↑ ↓ (按鈕或鍵盤)：叫出之前送出的句子；回答問題的框也可以用鍵盤 ↑ ↓ (兩個框共用同一份紀錄)
 //         右邊「驗證流程」：console 每印一步 ([3] LLM 選工具 (1.2 秒)：…)，就把 data-match 對得上的那一格換成結果
 //         MCP 工具回傳的圖表 (result.charts，格式見 charts.py)：時間軸自己用 SVG 畫，其他的用 Chart.js
 (function () {
@@ -8,7 +8,8 @@
   var input = document.getElementById("chat-input"), qBox = document.getElementById("question-box");
   var qText = document.getElementById("question-text"), aInput = document.getElementById("answer-input");
   var since = 0, timer = null, shownQuestion = null;          // shownQuestion：畫面上那個問題的編號 (qid)
-  var history = [], pos = 0, draft = "";                      // 送出過的句子；pos = history.length 代表正在打新的一句
+  var history = [];                                            // 送出過的句子和回答 (兩個框共用)
+  var SHORT = ["y", "yes", "n", "no", "q", "b", "back", "取消", "cancel", "上一步", "同意"];   // 這種回答不記 (翻紀錄時只是雜訊)
 
   var empty = document.getElementById("chat-empty");          // 還沒聊天時的例句，送出第一句就拿掉
   var steps = document.querySelectorAll("#pipeline li[data-match]");
@@ -216,21 +217,31 @@
   }
 
   // 歷史紀錄：只放在這一頁 (重新整理就清掉)，匿名反映的內容不會留在瀏覽器裡
-  function recall(step) {
-    if (input.disabled || !history.length) return;
-    if (pos === history.length) draft = input.value;           // 往上翻之前先記住正在打的字，翻回最下面再還原
-    pos = Math.min(history.length, Math.max(0, pos + step));
-    input.value = pos === history.length ? draft : history[pos];
-    input.focus();
-    input.setSelectionRange(input.value.length, input.value.length);
+  // 每個框自己記翻到第幾筆 (box.pos) 和翻之前正在打的字 (box.draft)；pos = history.length 代表正在打新的
+  function remember(text) {
+    text = String(text || "").trim();
+    if (text && SHORT.indexOf(text.toLowerCase()) === -1 && history[history.length - 1] !== text) history.push(text);
+    input.pos = aInput.pos = history.length;                   // 送出 / 回答之後，兩個框都從最新的開始翻
+    input.draft = aInput.draft = "";
   }
-  input.addEventListener("keydown", function (e) {
-    if (e.isComposing || e.keyCode === 229) return;           // 注音選字時的上下鍵留給輸入法
-    if (e.key === "ArrowUp") { e.preventDefault(); recall(-1); }
-    else if (e.key === "ArrowDown") { e.preventDefault(); recall(1); }
+  function recall(box, step) {
+    if (box.disabled || box.type === "password" || !history.length) return;   // 問密碼時不翻歷史
+    if (box.pos === undefined) box.pos = history.length;
+    if (box.pos === history.length) box.draft = box.value;     // 往上翻之前先記住正在打的字，翻回最下面再還原
+    box.pos = Math.min(history.length, Math.max(0, box.pos + step));
+    box.value = box.pos === history.length ? (box.draft || "") : history[box.pos];
+    box.focus();
+    box.setSelectionRange(box.value.length, box.value.length);
+  }
+  [input, aInput].forEach(function (box) {
+    box.addEventListener("keydown", function (e) {
+      if (e.isComposing || e.keyCode === 229) return;         // 注音選字時的上下鍵留給輸入法
+      if (e.key === "ArrowUp") { e.preventDefault(); recall(box, -1); }
+      else if (e.key === "ArrowDown") { e.preventDefault(); recall(box, 1); }
+    });
   });
-  document.getElementById("history-prev").addEventListener("click", function () { recall(-1); });
-  document.getElementById("history-next").addEventListener("click", function () { recall(1); });
+  document.getElementById("history-prev").addEventListener("click", function () { recall(input, -1); });
+  document.getElementById("history-next").addEventListener("click", function () { recall(input, 1); });
 
   function poll() {
     fetch(URLS.poll + "?since=" + since, { credentials: "same-origin" }).then(function (r) { return r.json(); }).then(function (d) {
@@ -240,9 +251,13 @@
       if (d.question && d.qid !== shownQuestion) {             // 用編號比：同一句話連問兩次也會顯示
         shownQuestion = d.qid;
         qText.textContent = d.question;
+        aInput.type = d.secret ? "password" : "text";           // 問密碼：打的字顯示成 ***
+        aInput.autocomplete = d.secret ? "new-password" : "off";
         qBox.classList.remove("d-none");
         waitingStep();
         aInput.value = "";
+        aInput.pos = history.length;                            // 新的問題：從最新的紀錄開始翻
+        aInput.draft = "";
         aInput.focus();
       } else if (!d.question) {
         qBox.classList.add("d-none");
@@ -253,6 +268,7 @@
         timer = null;
         add(d.result.text || d.result.reply || "(沒有結果)", "bot");
         drawCharts(d.result.charts);
+        switched(d.result.switch_group);
         finishSteps();
         busy(false);
         input.focus();
@@ -265,9 +281,7 @@
     var text = input.value.trim();
     if (!text || timer) return;
     add(text, "user");
-    if (history[history.length - 1] !== text) history.push(text);   // 連續送同一句只記一次
-    pos = history.length;
-    draft = "";
+    remember(text);                                             // 連續送同一句只記一次
     input.value = "";
     consoleBox.textContent += "\n> " + text + "\n";
     resetSteps();
@@ -279,9 +293,20 @@
     });
   });
   function answer(value) {
+    var secret = aInput.type === "password";
+    if (!secret) remember(value);                               // 回答也記起來 (y、n、取消這種不記；密碼不記)
     qBox.classList.add("d-none");                               // 先收起來；下一個問題 poll 到就會再打開
     post(URLS.answer, { answer: value });
-    consoleBox.textContent += "  (回答) " + value + "\n";
+    consoleBox.textContent += "  (回答) " + (secret ? (value ? "******" : "(沒有輸入)") : value) + "\n";
+    aInput.value = "";
+    aInput.type = "text";
+  }
+  // 聊天裡換了小組 (換小組、建立小組)：上面的小組選單換成新的名字 (清單重新整理後才會有新建的小組)
+  function switched(group) {
+    if (!group || group.applied !== true) return;
+    var button = document.querySelector(".navbar .dropdown > .dropdown-toggle");
+    if (button) button.textContent = group.name;
+    add("已經換到「" + group.name + "」，接下來的對話都在這一組 (上面的小組清單重新整理後會更新)", "bot");
   }
   document.getElementById("answer-form").addEventListener("submit", function (e) { e.preventDefault(); answer(aInput.value); });
   document.getElementById("cancel-btn").addEventListener("click", function () { answer("取消"); });

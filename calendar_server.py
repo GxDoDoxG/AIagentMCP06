@@ -8,6 +8,9 @@ calendar_server.py  行事曆 Agent 的 MCP Server (新)
   my_schedule     我接下來的事 (最多 10 筆)       「我這禮拜有哪些事、我總共有多少事」
   set_available   只有某些時段有空，其他登記沒空 「我這個月每個禮拜只有下午有空」
   delete_schedule 刪掉某段時間的事 (說刪多少就刪多少) 「刪掉我下禮拜三早上的沒空」
+  edit_schedule   改自己的一件事 (時間、標題、地點)  「把明天的討論改到下午三點」(重複的事預設只改那一天)
+  group_schedule  全組接下來的行程 (時間軸)         「大家這禮拜有什麼行程」(別人的私事只顯示「忙碌」)
+查詢的工具 (find_free_time、my_schedule、group_schedule) 算好的結果存在 result_cache，資料沒變就直接用。
 
 資料都透過 database 的 API 讀寫，時間計算用 schedule.py，權限用 account.py。
 是誰、哪一組：chat_service 會在參數加 _group_id、_actor (mcp_stdio 交給 state_store.begin 拿出來)。
@@ -20,6 +23,7 @@ import charts
 import database
 import notify
 import reports
+import result_cache
 import schedule
 import state_store
 from common import error_envelope, make_envelope, none_if_missing, parse_bool, split_names
@@ -100,7 +104,26 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "days": {"type": "integer", "description": "How many days ahead (default 7)"}},
          "required": []}},
+    {"name": "edit_schedule",
+     "description": "Change one of the user's own events or busy times: new time, title or place "
+                    "(改時間、改地點、改名字). For a repeating one, only that day unless the user says all of them.",
+     "inputSchema": {"type": "object", "properties": {
+         "title": {"type": "string", "description": "Words of the current title copied from the user, or \"nothing\""},
+         "date": {"type": "string", "description": "The day of the item now, YYYY-MM-DD"},
+         "new_start": {"type": "string", "description": "New start YYYY-MM-DD HH:MM, or \"nothing\""},
+         "new_end": {"type": "string", "description": "New end YYYY-MM-DD HH:MM, or \"nothing\""},
+         "new_title": {"type": "string", "description": "New title copied from the user, or \"nothing\""},
+         "new_location": {"type": "string", "description": "New place copied from the user, or \"nothing\""},
+         "all_repeats": {"type": "boolean", "description": "true only if the user wants every repeat changed"}},
+         "required": ["title", "date"]}},
+    {"name": "group_schedule",
+     "description": "Show the whole group's upcoming events as a timeline (大家的行程、組員這禮拜在忙什麼).",
+     "inputSchema": {"type": "object", "properties": {
+         "start_date": {"type": "string", "description": "First day YYYY-MM-DD, or \"nothing\" (today)"},
+         "days": {"type": "integer", "description": "How many days (default 7, at most 14)"}},
+         "required": []}},
 ]
+CACHE_SOURCES = ["assignment", "user_assignment", "group", "group_assignment", "account"]   # 這些檔案沒變就用快取
 
 
 def _who() -> str:
@@ -258,6 +281,7 @@ def _schedule_rows(items: list, days: int) -> list:
     return rows
 
 
+@result_cache.cached("find_free_time", CACHE_SOURCES)
 def find_free_time(args: dict) -> dict:
     group_id = state_store.current_group()
     today = datetime.now().date()
@@ -286,6 +310,7 @@ def find_free_time(args: dict) -> dict:
                          input_summary=f"找空閒時間 {start[:10]}~{end[:10]}", arguments=args)
 
 
+@result_cache.cached("my_schedule", CACHE_SOURCES)
 def my_schedule(args: dict) -> dict:
     user = _who()
     days = int(args.get("days") or 7)
@@ -385,8 +410,114 @@ def delete_schedule(args: dict) -> dict:
                          arguments=args)
 
 
+def _new_time(value, day: str):
+    """新的時間：只給 HH:MM 就用 day 那天；"nothing" 回傳 None"""
+    value = none_if_missing(value)
+    if value is None:
+        return None
+    value = str(value).strip()
+    if len(value) <= 5 and ":" in value:
+        value = f"{day} {value}"
+    return schedule.format_time(schedule.parse_time(value))
+
+
+def edit_schedule(args: dict) -> dict:
+    user = _who()
+    day = (_time(args.get("date")) or "")[:10]
+    if not day:
+        return make_envelope(AGENT, "edit_schedule", status="needs_clarification", display="要改哪一天的事？",
+                             arguments=args)
+    word = none_if_missing(args.get("title"))
+    notify.progress("找出那天你的事")
+    mine = [a for a in database.assignments_of_user(user) if a.get("start") and a.get("end")
+            and (not word or word in a["title"]) and _overlaps(a, day, day, "00:00", "24:00")]
+    if len(mine) != 1:
+        found = schedule.expand([a for a in database.assignments_of_user(user) if a.get("start")],
+                                day, schedule.parse_time(day) + timedelta(days=1))
+        lines = [_line(a) for a in found] or ["(那天沒有事)"]
+        return make_envelope(AGENT, "edit_schedule", status="needs_clarification",
+                             display=f"{day} 要改哪一件？(說標題)\n" + "\n".join(lines), arguments=args)
+    item = mine[0]
+    if not account.can_edit(user, item):
+        raise account.NotAllowed(f"「{item['title']}」是組長或教授排的，你不能改")
+    hit = schedule.occurrences(item, day, schedule.parse_time(day) + timedelta(days=1))[0]
+    old_start, old_end = schedule.format_time(hit[0]), schedule.format_time(hit[1])
+    every = bool(item.get("repeat")) and parse_bool(args.get("all_repeats"))
+    start, end = _new_time(args.get("new_start"), day), _new_time(args.get("new_end"), day)
+    if start and not end:                                    # 只改開始：長度不變
+        end = schedule.format_time(schedule.parse_time(start) + (hit[1] - hit[0]))
+    if end and not start:
+        start = old_start
+    fields = {}
+    if start:
+        if schedule.parse_time(end) <= schedule.parse_time(start):
+            raise database.DataError(f"結束 {end} 要比開始 {start} 晚")
+        if every:                                            # 全部都改：只換幾點，日期還是原本那串的
+            base = item["start"][:10]
+            length = schedule.parse_time(end) - schedule.parse_time(start)
+            start = f"{base} {start[11:]}"
+            end = schedule.format_time(schedule.parse_time(start) + length)
+        fields.update(start=start, end=end)
+    if none_if_missing(args.get("new_title")):
+        fields["title"] = str(args["new_title"]).strip()
+    if none_if_missing(args.get("new_location")):
+        fields["location"] = str(args["new_location"]).strip()
+    if not fields:
+        return make_envelope(AGENT, "edit_schedule", status="needs_clarification",
+                             display=f"「{item['title']}」要改成什麼？(時間、標題或地點)", arguments=args)
+    notify.progress("修改" + ("整串重複的事" if every else "這一次" if item.get("repeat") else ""))
+    if item.get("repeat") and not every:
+        changed = account.edit_occurrences(user, item["id"], day, day, **fields)
+    else:
+        changed = account.edit_assignment(user, item["id"], **fields)
+    lines = [f"已修改「{item['title']}」" + ("(每一次都改)" if every else f"({day} 這一次)" if item.get("repeat") else ""),
+             f"原本：{old_start} ~ {old_end[11:]}" + (f" @ {item['location']}" if item.get("location") else "")]
+    if start:
+        lines.append(f"改成：{fields['start']} ~ {fields['end'][11:]}" if not every else f"改成：每次 {fields['start'][11:]} ~ {fields['end'][11:]}")
+    if "title" in fields:
+        lines.append(f"新標題：{fields['title']}")
+    if "location" in fields:
+        lines.append(f"新地點：{fields['location']}")
+    return make_envelope(AGENT, "edit_schedule", data={"item": changed}, display="\n".join(lines),
+                         input_summary=f"修改 {item['title']}", arguments=args)
+
+
+@result_cache.cached("group_schedule", CACHE_SOURCES)
+def group_schedule(args: dict) -> dict:
+    user = _who()
+    group_id = state_store.current_group()
+    group = database.get_group(group_id)
+    first = (_time(args.get("start_date")) or datetime.now().date().isoformat())[:10]
+    days = max(min(int(args.get("days") or 7), CHART_DAYS), 1)
+    last = (datetime.fromisoformat(first) + timedelta(days=days - 1)).date().isoformat()
+    people = list(group["members"])
+    notify.progress("讀每個組員的行程 (別人的私事只顯示忙碌)")
+    events = account.calendar_events(user, people, first, schedule.parse_time(last) + timedelta(days=1))
+    rows, lines = [], [f"全組 {first} ~ {last} 的行程 (別人的私事只顯示「忙碌」)", "-" * 40]
+    for day in _days(first, last):
+        for uid in people:
+            segments = [{"from": charts.hhmm(e["start"], day), "to": charts.hhmm(e["end"], day),
+                         "kind": SCHEDULE_KINDS.get(e.get("kind"), "event"),
+                         "text": f"{schedule.clock(e['start'], e['end'])} {'忙碌' if e.get('busy') else e.get('title')}"}
+                        for e in events if uid in e["owners"] and e["start"][:10] <= day <= e["end"][:10]
+                        and charts.hhmm(e["end"], day) != "00:00"]
+            if segments:
+                rows.append({"label": f"{charts.day_label(day)} {(database.get_user(uid) or {}).get('name', uid)}",
+                             "segments": segments})
+    for e in events:
+        who = "、".join(account.display_name(u) for u in e["owners"])
+        lines.append(f"{e['start'][:10]} {schedule.clock(e['start'], e['end'])} | {'忙碌' if e.get('busy') else e.get('title')} | {who}")
+    if len(lines) == 2:
+        lines.append("(這段時間大家都沒有排事情)")
+    chart = charts.timeline(f"全組的行程 {charts.day_label(first)} ~ {charts.day_label(last)}", rows)
+    return make_envelope(AGENT, "group_schedule", data={"events": len(events), "charts": [chart] if rows else []},
+                         display="\n".join(lines + ["-" * 40]), input_summary=f"看全組行程 {first}~{last}",
+                         arguments=args)
+
+
 HANDLERS = {"add_busy": add_busy, "add_event": add_event, "find_free_time": find_free_time, "my_schedule": my_schedule,
-            "set_available": set_available, "delete_schedule": delete_schedule}
+            "set_available": set_available, "delete_schedule": delete_schedule, "edit_schedule": edit_schedule,
+            "group_schedule": group_schedule}
 
 if __name__ == "__main__":
     run(AGENT, "calendar-agent", TOOLS, HANDLERS)

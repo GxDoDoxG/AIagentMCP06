@@ -1,12 +1,13 @@
 {% extends "base.html" %}
-{% set section = 'calendar' %}{% set subtab = 'calendar' %}
 {% block title %}{{ date }} 的事{% endblock %}
 {% block content %}
-<div class="d-flex align-items-center mb-3 gap-2">
+<div class="d-flex align-items-center mb-3 gap-2 flex-wrap">
   <h3 class="mb-0">{{ date }} 的事</h3>
+  {% if others %}<span class="text-muted">({% for o in owners %}{{ name(o) }}{% if not loop.last %}、{% endif %}{% endfor %})</span>{% endif %}
   <a class="btn btn-sm btn-primary ms-auto" href="{{ url_for('assignment.new', date=date) }}">＋ 新增事情</a>
-  <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('assignment.main') }}">回日曆</a>
+  <a class="btn btn-sm btn-outline-secondary" href="{{ back_url }}">回日曆</a>
 </div>
+{% if others %}<p class="small text-muted">別人的私事只顯示「沒空」；只會出現你能用的按鈕 (交成果、改狀態是本人才用得到的，不顯示)。</p>{% endif %}
 {% for r in rows %}
 {% set a = r.item %}{% set rec = r.record %}
 <div class="card mb-2 item-card lv-border-{{ a.level or ('busy' if a.busy else 'personal') }}">
@@ -17,6 +18,7 @@
       <span class="text-muted">{{ r.time }}</span>
       {% if a.repeat %}<span class="badge text-bg-light">重複</span>{% endif %}
       {% if rec.status %}<span class="badge text-bg-secondary">{{ status_names.get(rec.status, rec.status) }}</span>{% endif %}
+      {% if others and r.owners %}<span class="small text-muted ms-auto">{% for o in r.owners %}{{ name(o) }}{% if not loop.last %}、{% endif %}{% endfor %} 的</span>{% endif %}
     </div>
     {% if not a.busy %}
     <div class="small mt-2">

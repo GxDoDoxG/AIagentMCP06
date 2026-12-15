@@ -8,7 +8,8 @@
       "_overlaps": "Whether an item overlaps a daily time range in some days.",
       "_time": "Normalize a time from the LLM, or None.",
       "_repeat": "Check and clean a repeat rule.",
-      "_line": "One line for an item."
+      "_line": "One line for an item.",
+      "_new_time": "New time; HH:MM alone uses that day."
     }
   },
   "zh": {
@@ -17,7 +18,10 @@
       "「我這禮拜早上家裡有事都沒空」→ add_busy (每天重複到禮拜天)",
       "「我明天中午和小華去露易莎討論」→ add_event (兩個人都綁上，kind 是 meeting)",
       "「我這個月每個禮拜只有下午有空」→ set_available；「刪掉我下禮拜三早上的沒空」→ delete_schedule",
-      "「組員什麼時候都有空」「明天下午大家什麼時候有空」→ find_free_time (只看下午 13:30~18:00)；「我這禮拜有哪些事」→ my_schedule (最多 10 筆)"
+      "「組員什麼時候都有空」「明天下午大家什麼時候有空」→ find_free_time (只看下午 13:30~18:00)；「我這禮拜有哪些事」→ my_schedule (最多 10 筆)",
+      "edit_schedule：改自己的一件事 (時間、標題、地點)；重複的事預設只改那一天 (account.edit_occurrences)，說全部才改整串",
+      "group_schedule：全組接下來的行程 (時間軸，每天每個人一列)；別人的私事只顯示「忙碌」(account.calendar_events)",
+      "find_free_time、my_schedule、group_schedule 的結果存在 result_cache"
     ],
     "internal": {
       "_who": "登入的人；沒登入丟錯誤",
@@ -25,7 +29,8 @@
       "_overlaps": "這件事在這幾天裡有沒有一次跟每天的時段重疊",
       "_time": "LLM 給的時間整理成 YYYY-MM-DD HH:MM；nothing 回傳 None",
       "_repeat": "檢查並整理重複規則",
-      "_line": "一件事排成一行"
+      "_line": "一件事排成一行",
+      "_new_time": "新的時間：只給 HH:MM 就用那一天；nothing 回傳 None"
     }
   },
   "functions": [
@@ -230,6 +235,80 @@
         "errors": [],
         "steps": [],
         "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "edit_schedule",
+      "category": "calendar",
+      "writes": true,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Change time, title or place of the user's own event or busy time.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "修改自己的一件事：用日期和標題的字找 (那天只能有一件對得上)；只改開始時間長度不變；組長或教授排的不能改。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [
+          "找那天、標題對得上的事",
+          "account.can_edit 檢查",
+          "重複的事只改那一天 (edit_occurrences)，all_repeats 才改整串 (只換幾點)"
+        ],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "group_schedule",
+      "category": "calendar",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Show the whole group's schedule as a timeline.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "全組 start_date 起 days 天 (最多 14 天) 的行程：時間軸每天每個人一列，別人的私事只顯示「忙碌」。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [
+          "結果存在 result_cache"
+        ],
         "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
       }
     }

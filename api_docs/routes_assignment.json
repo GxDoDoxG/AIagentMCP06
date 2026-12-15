@@ -7,20 +7,23 @@
       "_owners": "Whose calendars to show.",
       "_due_items": "Due-only tasks shown all day.",
       "_event_json": "Event as FullCalendar JSON.",
-      "_form_fields": "Form to assignment fields."
+      "_form_fields": "Form to assignment fields.",
+      "_day_people": "People whose day to show (must be viewable)."
     }
   },
   "zh": {
     "description": "日曆 (我的 / 小組 / 查別人)、日曆資料 JSON、空閒時間、那天的事、新增修改刪除 (重複的可以只改一段)、交成果、批准的路由。",
     "details": [
-      "/api/events 給 FullCalendar；前端一次抓前後各兩個月 (calendar.js)"
+      "/api/events 給 FullCalendar；前端一次抓前後各兩個月 (calendar.js)",
+      "/day/<日期>?people=帳號名,...&view=group|person：看別人那天的事 (日曆的小組、查別人點事情或日期進來)；別人的私事只顯示沒空；交成果、改狀態只有本人有參加才顯示，修改刪除照 account.can_edit"
     ],
     "internal": {
       "_day": "FullCalendar 給的日期整理成 YYYY-MM-DD",
       "_owners": "日曆要看誰",
       "_due_items": "只有期限的工作 (整天顯示)",
       "_event_json": "一次事情轉成 FullCalendar 的格式",
-      "_form_fields": "表單轉成事情的欄位"
+      "_form_fields": "表單轉成事情的欄位",
+      "_day_people": "那天的事要看誰：?people= 的帳號名 (要看得到行事曆)，沒給是自己"
     }
   },
   "functions": [

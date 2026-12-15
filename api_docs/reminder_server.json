@@ -1,13 +1,16 @@
 {
   "module": "reminder_server.py",
   "llm": {
-    "description": "Reminder agent server: nudge a member (rules in reminders.py)."
+    "description": "Reminder agent server: nudge a member (rules in reminders.py).",
+    "internal": {}
   },
   "zh": {
     "description": "催促 Agent 的 MCP server；規則在 reminders.py (網頁的催促按鈕也用同一份)。",
     "details": [
-      "「幫我催促小張做事」→ nudge_member"
-    ]
+      "「幫我催促小張做事」→ nudge_member",
+      "my_notifications：看自己的通知 (沒看過的在前面)；mark_read 才標成已讀 (這時不用快取)"
+    ],
+    "internal": {}
   },
   "functions": [
     {
@@ -41,6 +44,42 @@
         "errors": [],
         "steps": [],
         "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "my_notifications",
+      "category": "notification",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Show the user's notifications; optionally mark them read.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "看通知 (最多 10 則)；說「標成已讀」才會把沒看過的標成看過。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [
+          "mark_read 是 false 時結果存在 result_cache"
+        ],
         "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
       }
     }

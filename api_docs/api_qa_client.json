@@ -21,7 +21,8 @@
       "LLM 選的名稱都要真的存在；選錯或格式不對就改用 server 的 search_api (備案)，並寫進備註",
       "常數 (直接讀 api_qa_client.py 現在的值)：MAX_MODULES=5、MAX_APIS_PER_MODULE=15、MAX_FULL_APIS=40、MAX_CONTEXT_CHARS=8000、ANSWER_MAX_TOKENS=1500 (Cloudflare 預設 256 會被切掉)、MIN_FALLBACK_SCORE=5 (備案至少要這麼相關，避免只對到一個詞就硬答)",
       "內部小工具：_norm 名稱轉小寫去掉 .py、_json_obj 從回答裡讀出 JSON、_scan_text 在文字裡找清單上的名稱、ApiQA._result 整理結果",
-      "執行：python api_qa_client.py (一直問) 或後面加問題 (只問一題)；client 會自己把 api_qa_server.py 開起來；需要 .env 的 Cloudflare 金鑰"
+      "執行：python api_qa_client.py (一直問) 或後面加問題 (只問一題)；client 會自己把 api_qa_server.py 開起來；需要 .env 的 Cloudflare 金鑰",
+      "第 1 步選檔案、第 2 步選 API 用 temperature=0 (PICK_TEMPERATURE)：同一個問題每次選一樣的；chat 的 **extra 傳給 LLM"
     ],
     "internal": {
       "_norm": "名稱轉小寫、去掉 .py，比對時寬鬆一點",

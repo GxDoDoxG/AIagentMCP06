@@ -1,13 +1,21 @@
 {
   "module": "judgement_server.py",
   "llm": {
-    "description": "Complaint agent server: file an anonymous complaint (rules in complaints.py)."
+    "description": "Complaint agent server: file an anonymous complaint (rules in complaints.py).",
+    "internal": {
+      "_complaint_line": "One complaint as a line."
+    }
   },
   "zh": {
     "description": "抱怨 Agent 的 MCP server：正式反映組員或組長，一律匿名；規則在 complaints.py (網頁也用同一份)。\n分析吵架、給建議還是用 conflict_server 的 mediate_conflict。",
     "details": [
-      "「某某都不做事，組長亂批准」→ submit_complaint"
-    ]
+      "「某某都不做事，組長亂批准」→ submit_complaint",
+      "list_complaints：看你看得到的反映 (組長、教授看自己要處理的；組員只看自己提的)；提出的人一律匿名",
+      "handle_complaint：組長、教授處理反映 (改狀態、寫結果、轉給教授)，用 account.handle_judgement"
+    ],
+    "internal": {
+      "_complaint_line": "一筆反映排成一行 (編號、狀態、反映誰、類別、在誰手上、內容、結果)"
+    }
   },
   "functions": [
     {
@@ -34,6 +42,74 @@
       },
       "zh": {
         "description": "名字換成 ID，交給 complaints.submit，整理成信封。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "list_complaints",
+      "category": "complaint",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "List complaints the user can see.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "列出看得到的反映 (account.visible_judgements)，可以只看某個狀態；結果存在 result_cache。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "handle_complaint",
+      "category": "complaint",
+      "writes": true,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Leader or teacher handles a complaint.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "處理反映：改狀態 (待處理、處理中、結案)、寫處理結果、轉給教授；結案會通知提出的人 (通知裡不會出現是誰)。",
         "params": {
           "args": "LLM 傳進工具的參數 (dict)"
         },

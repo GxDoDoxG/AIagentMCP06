@@ -1,14 +1,17 @@
 {
   "module": "answer_words.py",
   "llm": {
-    "description": "Words that count as yes / no / cancel / back when the user answers a question."
+    "description": "Words that count as yes / no / cancel / back when the user answers a question.",
+    "internal": {}
   },
   "zh": {
     "description": "使用者回答用的字全部放這裡，要加字只改這個檔。\nYES (y、yes)、NO (n、no)、CANCEL (取消、cancel、q，跟組員 precheck 一樣)、BACK (b、back、上一步)、AGREE (同意嗎 算同意的字)、CANCEL_TEXT (交給 precheck、網頁逾時用的「取消」)。",
     "details": [
       "new_tools.agreed、ask_checked、confirm_typed、check_quotes，chat_service.guard，routes_mcp._Job.ask 都從這裡拿",
-      "組員的 precheck.py 沒改：new_tools.ask_checked 把 n、no 換成「取消」再交給它"
-    ]
+      "組員的 precheck.py 沒改：new_tools.ask_checked 把 n、no 換成「取消」再交給它",
+      "REFUSE：同意嗎 算不做的字 (n、no、取消、不要、不用、算了、不同意、否)"
+    ],
+    "internal": {}
   },
   "functions": [
     {

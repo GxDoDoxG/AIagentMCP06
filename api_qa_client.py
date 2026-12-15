@@ -50,6 +50,7 @@ ANSWER_MAX_TOKENS = 1500     # 最終回覆最多幾個 token (Cloudflare 預設
 MIN_FALLBACK_SCORE = 5       # 第 1 步備案 (關鍵字搜尋) 至少要這麼相關才算，避免只對到一個詞就硬答
 ANSWER_LANGUAGE = "Traditional Chinese (Taiwan)"   # 只有最終回覆用中文；其他送給 LLM、LLM 回傳的都是英文
 
+PICK_TEMPERATURE = 0                                     # 第 1、2 步是「選」：不要隨機，同一個問題每次選一樣的
 ROUTE_MODULES = (
     "You help answer questions about a student software project. "
     "Below is every source file and what it is responsible for. "
@@ -232,10 +233,11 @@ class ApiQA:
         result = await self.session.call_tool(name, arguments=args or {})
         return json.loads(result.content[0].text)
 
-    async def chat(self, system: str, user: str, max_tokens: int) -> str:
+    async def chat(self, system: str, user: str, max_tokens: int, **extra) -> str:
+        """extra：多給 LLM 的參數，例如 temperature=0 (選檔案、選 API 這種「選擇」每次選得一樣)"""
         def call():
             r = self.llm.chat.completions.create(
-                model=self.model, max_tokens=max_tokens,
+                model=self.model, max_tokens=max_tokens, **extra,
                 messages=[{"role": "system", "content": system}, {"role": "user", "content": user}])
             return r.choices[0].message.content or ""
         return await asyncio.to_thread(call)                 # LLM 是同步的，丟到另一個執行緒才不會卡住
@@ -254,7 +256,7 @@ class ApiQA:
         modules, doc_chars = env["data"]["modules"], env["data"].get("doc_chars", 0)
         listing = "\n".join(f"- {m['module']}: {m['description']}" for m in modules)      # 英文
         user = f"Question: {question}\n\nSource files and what each is responsible for:\n{listing}"
-        reply = await self.chat(ROUTE_MODULES, user, 400)
+        reply = await self.chat(ROUTE_MODULES, user, 400, temperature=PICK_TEMPERATURE)
         question_en = str(_json_obj(reply).get("question_en") or "").strip() or question   # 之後都用英文的問題
         chosen = pick_modules(reply, [m["module"] for m in modules], question_en)
         if not chosen:                                      # 備案：關鍵字搜尋，看結果在哪些檔案
@@ -275,7 +277,7 @@ class ApiQA:
             apis = (await self.tool("list_apis", {"module": module}))["data"]["apis"]
             listing = "\n".join(f"- {a['name']} ({a['category']}): {a['description']}" for a in apis)   # 英文
             user = f"Question: {question_en}\nFile: {module}\nTask for this file: {task}\n\nAPIs in {module}:\n{listing}"
-            reply = await self.chat(ROUTE_APIS, user, 400)
+            reply = await self.chat(ROUTE_APIS, user, 400, temperature=PICK_TEMPERATURE)
             names = pick_names(reply, [a["name"] for a in apis], "apis", MAX_APIS_PER_MODULE)
             claimed = _json_obj(reply).get("count")
             if isinstance(claimed, int) and claimed != len(names):
