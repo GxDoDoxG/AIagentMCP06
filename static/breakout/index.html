@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>MORE MORE BREAKOUT!</title>
+<link rel="stylesheet" href="style.css">
+
+<!-- vertex shader: unit shape -> (modelView) world position -> (projection) screen -->
+<script id="vertex-shader" type="x-shader/x-vertex">
+attribute vec4 vPosition;
+uniform mat4 uModelView;
+uniform mat4 uProjection;
+
+void main()
+{
+    gl_Position = uProjection * uModelView * vPosition;
+}
+</script>
+
+<!-- fragment shader: every pixel gets the color we set (like glColor4f) -->
+<script id="fragment-shader" type="x-shader/x-fragment">
+precision mediump float;
+uniform vec4 uColor;
+
+void main()
+{
+    gl_FragColor = uColor;
+}
+</script>
+
+<script src="Common/webgl-utils.js"></script>
+<script src="Common/initShaders.js"></script>
+<script src="Common/MV.js"></script>
+<script src="game.js"></script>
+</head>
+
+<body>
+<!-- back to the website: the page you came from, or the calendar -->
+<a id="back" href="../../main">&larr; 回協作助理</a>
+
+<div id="game">
+    <!-- shapes are drawn with WebGL here -->
+    <canvas id="gl-canvas" width="800" height="600">
+        Oops ... your browser doesn't support the HTML5 canvas element
+    </canvas>
+    <!-- WebGL can't draw text, so all text goes on this 2D canvas on top -->
+    <canvas id="text-canvas" width="800" height="600"></canvas>
+</div>
+
+<script>
+// came from a page of the website -> go back to it (the chat keeps what was on screen);
+// opened this page directly -> the link goes to the calendar
+document.getElementById("back").addEventListener("click", function (e) {
+    if (document.referrer.indexOf(location.origin + "/") === 0 && history.length > 1) {
+        e.preventDefault();
+        history.back();
+    }
+});
+</script>
+</body>
+</html>

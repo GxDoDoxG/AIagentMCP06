@@ -1,0 +1,52 @@
+/* page: dark background, game in the middle */
+html, body {
+    margin: 0;
+    height: 100%;
+    background: #0a0d14;
+    overflow: hidden;
+}
+
+body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+/* the game box keeps 4:3 (800 x 600) and grows as big as the window allows */
+#game {
+    position: relative;
+    width: min(calc(100vw - 32px), calc((100vh - 96px) * 4 / 3));   /* 96: room for the back button on top */
+    aspect-ratio: 4 / 3;
+    box-shadow: 0 0 0 1px #2a3350, 0 12px 40px rgba(0, 0, 0, 0.6);
+    cursor: default;
+    user-select: none;
+}
+
+/* the two canvases are stacked exactly on top of each other */
+#game canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+}
+
+/* back to the website: top-left, in the space above the game */
+#back {
+    position: fixed;
+    top: 12px;
+    left: 16px;
+    z-index: 10;
+    padding: 6px 14px;
+    border: 1px solid #2a3350;
+    border-radius: 6px;
+    background: #141a28;
+    color: #c9d3ea;
+    font: 14px/1.4 system-ui, "Microsoft JhengHei", sans-serif;
+    text-decoration: none;
+}
+
+#back:hover {
+    background: #1f2840;
+    color: #ffffff;
+}
