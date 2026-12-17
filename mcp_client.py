@@ -1,21 +1,29 @@
 """
 Meeting Notes MCP Client - Step 1 (minimal version)
 
-1. Starts mcp_server.py as a subprocess and does the MCP handshake
+1. Starts mcp_server.py as a subprocess and does the MCP handshake (through the official MCP SDK)
 2. Gets the tool list from the server and hands it to the LLM (Cloudflare Workers AI)
 3. For each line you type, the LLM decides:
      - It's a meeting to record -> it calls save_meeting, and we print the table the server returns
      - Anything else            -> no tool call, and we reply "this feature is not available yet"
+
+版本切換：搜尋「舊版」可以找到所有被註解掉的手寫 JSON-RPC 版本。
+要切回舊版時，每一處「舊版」都要取消註解，對應的新版那幾行也要註解掉，少改一處就會壞。
 """
-import itertools
+import asyncio
+# import itertools   # 舊版（手寫 JSON-RPC）才需要
 import json
 import os
-import subprocess
+# import subprocess  # 舊版（手寫 JSON-RPC）才需要
 import sys
 from datetime import datetime
 
 from dotenv import load_dotenv
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
 from openai import OpenAI
+
+from common import parse_envelope, log_run
 
 # ===== 1. Settings =====
 load_dotenv()
@@ -46,40 +54,51 @@ SYSTEM_PROMPT = (
 
 
 # ===== 2. Talking to the MCP server =====
-class MCPServer:
-    """Starts mcp_server.py and exchanges one-line JSON-RPC messages with it"""
 
-    def __init__(self, path: str):
-        self.process = subprocess.Popen(
-            [sys.executable, path],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-        )
-        self.ids = itertools.count(1)  # Every request needs its own id: 1, 2, 3, ...
+# ----- 舊版：自己用 subprocess 收發 JSON-RPC -----
+# class MCPServer:
+#     """Starts mcp_server.py and exchanges one-line JSON-RPC messages with it"""
+#
+#     def __init__(self, path: str):
+#         self.process = subprocess.Popen(
+#             [sys.executable, path],
+#             stdin=subprocess.PIPE,
+#             stdout=subprocess.PIPE,
+#             text=True,
+#             encoding="utf-8",
+#         )
+#         self.ids = itertools.count(1)  # Every request needs its own id: 1, 2, 3, ...
+#
+#     def send(self, message: dict):
+#         self.process.stdin.write(json.dumps(message) + "\n")  # One message per line
+#         self.process.stdin.flush()
+#
+#     def request(self, method: str, params: dict = None) -> dict:
+#         """Send a request and wait for the server's one-line reply"""
+#         self.send({"jsonrpc": "2.0", "id": next(self.ids), "method": method, "params": params or {}})
+#         line = self.process.stdout.readline()
+#         if not line:
+#             raise RuntimeError("MCP server did not respond; it may have crashed (see the error above)")
+#         response = json.loads(line)
+#         if "error" in response:
+#             raise RuntimeError(f"MCP error: {response['error']['message']}")
+#         return response["result"]
+#
+#     def close(self):
+#         self.process.terminate()
+# ----- 舊版結束 -----
 
-    def send(self, message: dict):
-        self.process.stdin.write(json.dumps(message) + "\n")  # One message per line
-        self.process.stdin.flush()
-
-    def request(self, method: str, params: dict = None) -> dict:
-        """Send a request and wait for the server's one-line reply"""
-        self.send({"jsonrpc": "2.0", "id": next(self.ids), "method": method, "params": params or {}})
-        line = self.process.stdout.readline()
-        if not line:
-            raise RuntimeError("MCP server did not respond; it may have crashed (see the error above)")
-        response = json.loads(line)
-        if "error" in response:
-            raise RuntimeError(f"MCP error: {response['error']['message']}")
-        return response["result"]
-
-    def close(self):
-        self.process.terminate()
+# ----- 新版：官方 MCP SDK -----
+# SDK 會幫我們啟動 mcp_server.py、收發 JSON-RPC、配對 id，所以不需要上面那個 class
+SERVER_PARAMS = StdioServerParameters(
+    command=sys.executable,  # 用跑這支程式的同一個 Python
+    args=[os.path.join(os.path.dirname(os.path.abspath(__file__)), "mcp_server.py")],
+)
 
 
 # ===== 3. Handling one line of input =====
-def handle_input(server: MCPServer, tools: list, user_input: str):
+# def handle_input(server: MCPServer, tools: list, user_input: str):  # 舊版
+async def handle_input(session: ClientSession, tools: list, user_input: str):
     messages = [  # Every line is handled on its own, so details from earlier meetings can't leak in
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": user_input},
@@ -101,58 +120,109 @@ def handle_input(server: MCPServer, tools: list, user_input: str):
         if isinstance(args, str):  # Usually a JSON string, but some providers send a dict
             args = json.loads(args)
         print(f"  [AI called] {tc.function.name} {args}")
-        result = server.request("tools/call", {"name": tc.function.name, "arguments": args})
-        print("\n" + result["content"][0]["text"])  # The table the server built
+        # result = server.request("tools/call", {"name": tc.function.name, "arguments": args})  # 舊版
+        result = await session.call_tool(tc.function.name, arguments=args)
+        result = result.model_dump(by_alias=True)  # SDK 回傳的是物件，轉回跟舊版一樣的 dict（content、structuredContent…）
+        env = parse_envelope(result)
+        print("\n" + env["display"])  # The table the server built
+        log_run(env, user_input=user_input, model=MODEL_NAME)
 
 
 # ===== 4. Main program =====
-def main():
-    server_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mcp_server.py")
-    server = MCPServer(server_path)
 
+# ----- 舊版：手寫 handshake -----
+# def main():
+#     server_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mcp_server.py")
+#     server = MCPServer(server_path)
+#
+#     try:
+#         # MCP handshake: initialize -> initialized notification -> tools/list
+#         server.request("initialize", {
+#             "protocolVersion": "2025-06-18",
+#             "capabilities": {},
+#             "clientInfo": {"name": "meeting-client", "version": "0.1.0"},
+#         })
+#         server.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+#         mcp_tools = server.request("tools/list")["tools"]
+#
+#         # MCP tool schema -> OpenAI function-calling format
+#         tools = [
+#             {
+#                 "type": "function",
+#                 "function": {
+#                     "name": t["name"],
+#                     "description": t["description"],
+#                     "parameters": t["inputSchema"],
+#                 },
+#             }
+#             for t in mcp_tools
+#         ]
+#
+#         print("Meeting notes assistant started. Type exit to quit.")
+#         print("Example: Tomorrow 3 to 5 PM in the library, Chen, Lin and I will discuss the midterm project")
+#
+#         while True:
+#             try:
+#                 user_input = input("\nYou: ").strip()
+#             except (EOFError, KeyboardInterrupt):
+#                 break
+#             if user_input.lower() in ("exit", "quit"):
+#                 break
+#             if not user_input:
+#                 continue
+#             try:
+#                 handle_input(server, tools, user_input)
+#             except Exception as e:  # Network errors, wrong API token, etc.
+#                 print(f"\n[Error] {e}")
+#     finally:
+#         server.close()
+#         print("\nGoodbye!")
+# ----- 舊版結束 -----
+
+# ----- 新版：官方 MCP SDK -----
+async def main():
     try:
-        # MCP handshake: initialize -> initialized notification -> tools/list
-        server.request("initialize", {
-            "protocolVersion": "2025-06-18",
-            "capabilities": {},
-            "clientInfo": {"name": "meeting-client", "version": "0.1.0"},
-        })
-        server.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
-        mcp_tools = server.request("tools/list")["tools"]
+        # 啟動 server 並建立連線；離開 async with 時 SDK 會自動關掉 server（取代舊版的 server.close()）
+        async with stdio_client(SERVER_PARAMS) as (read, write):
+            async with ClientSession(read, write) as session:
+                # MCP handshake: initialize -> initialized notification，SDK 一行做完
+                await session.initialize()
+                # 轉成跟舊版一樣的 dict，下面轉 OpenAI 格式那段就不用改
+                mcp_tools = [t.model_dump(by_alias=True) for t in (await session.list_tools()).tools]
 
-        # MCP tool schema -> OpenAI function-calling format
-        tools = [
-            {
-                "type": "function",
-                "function": {
-                    "name": t["name"],
-                    "description": t["description"],
-                    "parameters": t["inputSchema"],
-                },
-            }
-            for t in mcp_tools
-        ]
+                # MCP tool schema -> OpenAI function-calling format
+                tools = [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": t["name"],
+                            "description": t["description"],
+                            "parameters": t["inputSchema"],
+                        },
+                    }
+                    for t in mcp_tools
+                ]
 
-        print("Meeting notes assistant started. Type exit to quit.")
-        print("Example: Tomorrow 3 to 5 PM in the library, Chen, Lin and I will discuss the midterm project")
+                print("Meeting notes assistant started. Type exit to quit.")
+                print("Example: Tomorrow 3 to 5 PM in the library, Chen, Lin and I will discuss the midterm project")
 
-        while True:
-            try:
-                user_input = input("\nYou: ").strip()
-            except (EOFError, KeyboardInterrupt):
-                break
-            if user_input.lower() in ("exit", "quit"):
-                break
-            if not user_input:
-                continue
-            try:
-                handle_input(server, tools, user_input)
-            except Exception as e:  # Network errors, wrong API token, etc.
-                print(f"\n[Error] {e}")
+                while True:
+                    try:
+                        user_input = input("\nYou: ").strip()
+                    except (EOFError, KeyboardInterrupt):
+                        break
+                    if user_input.lower() in ("exit", "quit"):
+                        break
+                    if not user_input:
+                        continue
+                    try:
+                        await handle_input(session, tools, user_input)
+                    except Exception as e:  # Network errors, wrong API token, etc.
+                        print(f"\n[Error] {e}")
     finally:
-        server.close()
         print("\nGoodbye!")
 
 
 if __name__ == "__main__":
-    main()
+    # main()  # 舊版
+    asyncio.run(main())

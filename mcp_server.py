@@ -7,11 +7,13 @@ one JSON-RPC message per line.
 Only one tool for now: save_meeting
   - Saves one meeting (outline, start time, end time, location, members) to meetings.json
   - Any field that isn't mentioned is stored as "nothing"
-  - Returns the saved record as a small table
+  - Returns the saved record as an envelope (structured data + a small table for display)
 """
 import json
 import sys
 from pathlib import Path
+
+from common import make_envelope, to_mcp_result, normalize_meeting  # common.py 要跟這個檔放同一層
 
 DATA_FILE = Path(__file__).with_name("meetings.json")  # meetings.json next to this file
 NOTHING = "nothing"
@@ -92,14 +94,14 @@ def format_table(meeting: dict) -> str:
     return "\n".join(lines)
 
 
-def save_meeting(args: dict) -> str:
+def save_meeting(args: dict) -> dict:  # 改成回傳 meeting dict，表格交給 handle_request 去做
     meetings = load_meetings()
     meeting = {"id": len(meetings) + 1}
     for field in FIELDS:
         meeting[field] = clean(args.get(field))
     meetings.append(meeting)
     save_meetings(meetings)
-    return format_table(meeting)
+    return meeting
 
 
 # ===== 3. JSON-RPC handling =====
@@ -120,8 +122,14 @@ def handle_request(req: dict):
     elif method == "tools/list":  # The client asks which tools exist
         result = {"tools": TOOLS}
     elif method == "tools/call" and params.get("name") == "save_meeting":
-        text = save_meeting(params.get("arguments") or {})
-        result = {"content": [{"type": "text", "text": text}]}
+        args = params.get("arguments") or {}
+        meeting = save_meeting(args)
+        env = make_envelope("meeting", "save_meeting",
+                            data={"meeting": normalize_meeting(meeting)},
+                            display=format_table(meeting),
+                            input_summary=f"會議 #{meeting['id']}",
+                            arguments=args)
+        result = to_mcp_result(env)
     else:
         message = f"Unknown method or tool: {method} {params.get('name') or ''}".strip()
         return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": message}}
@@ -130,6 +138,7 @@ def handle_request(req: dict):
 
 
 def main():
+    sys.stdin.reconfigure(encoding="utf-8")
     # stdout is reserved for JSON-RPC messages; print debug output to stderr instead
     for line in sys.stdin:
         line = line.strip()
