@@ -1,0 +1,1202 @@
+{
+  "module": "new_tools.py",
+  "llm": {
+    "description": "Register the new servers, write tools, pre-check fields and routing rules without editing teammates' files.",
+    "internal": {
+      "_label": "Name to display label; the speaker is 'you'.",
+      "_value": "Empty or nothing-like becomes empty text.",
+      "_pick_again": "List choices and pick again by number or value."
+    }
+  },
+  "zh": {
+    "description": "新工具的登記：不改組員的檔案，啟動時把新的 server、寫入工具、precheck 欄位、路由規則加進去。\n組員原本已經有的不覆蓋。",
+    "details": [
+      "加到：client_config.SERVERS、common.AGENTS、write_guard.WRITE_TOOLS、precheck.FIELD_SPECS",
+      "預設時段 (schedule.PERIODS)：早上 07:00-12:00、中午 12:00-13:30、下午 13:30-18:00、晚上 19:30-24:00；add_event、add_busy、find_free_time 會用",
+      "二次確認 (second_confirm)：換組長、移出組員、換小組從清單再選一次；SECOND_CONFIRM 的工具再輸入一次 y",
+      "SECRET_TOOLS (重設密碼、建帳號)：密碼不經過 AI，chat_service 二次確認後另外問",
+      "兩段式選工具：CATEGORIES 是第 1 段的類別 (每類的說明和工具)，沒分類的工具每次都給；READ_TOOLS 是可以快取選擇的查詢工具",
+      "not_allowed 多了：ADMIN_TOOLS 只有管理員、STUDENT_TOOLS (建立小組) 只有學生、HANDLE_TOOLS (處理反映) 組長教授",
+      "照抄的文字 (check_quotes)：使用者自己的話 (QUOTE_FIELDS) 有任何一個字不在原話就問；標題、名稱 (TITLE_FIELDS) 一半以上照抄但抄錯字才問；原話裡找得到很像的那段 (from_source) 就先換成原話，用「輸入是「…」，是否正確？」的格式問",
+      "同意嗎 時可以直接打新內容的欄位 (edit_field)：打 y、b、n、取消、不要以外的字就是新內容，再確認一次",
+      "stop_early：還沒問問題就知道不能做的 (反映自己) 一開始就擋"
+    ],
+    "internal": {
+      "_label": "名字換成「帳號名 (姓名)」；說話的人是「你」",
+      "_value": "nothing、None 變成空字串",
+      "_pick_again": "列出清單 (AI 選的標出來)，輸入號碼或帳號名再選一次；其他回傳 None"
+    }
+  },
+  "functions": [
+    {
+      "name": "register",
+      "category": "setup",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Add new servers, agents, write tools and fields to the shared tables.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "把新的 server、Agent 名稱、寫入工具、檢查欄位加進組員的登記表；可以呼叫很多次。",
+        "params": {},
+        "returns": "沒有回傳值",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "fill_me",
+      "category": "precheck",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string",
+            "description": "Tool name"
+          },
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          },
+          "me": {
+            "type": "string",
+            "description": "The speaker's name"
+          }
+        },
+        "required": [
+          "tool",
+          "args",
+          "me"
+        ]
+      },
+      "llm": {
+        "description": "Replace 'I/me' in person fields with the speaker; drop it where the speaker is already included; fill the speaker when nobody is named.",
+        "returns": "[args, note]"
+      },
+      "zh": {
+        "description": "人名欄位寫「我、自己、本人」→ 換成說話的人 (登入的人)。\nDROP_ME (排行程、回報成果的參加者本來就有你；反映的對象不能是自己) 寫「我」直接拿掉；DEFAULT_ME (新增工作的負責人、記錄會議的成員) 沒說是誰 → 填說話的人。「我們」不換，留給 precheck 問。",
+        "params": {
+          "tool": "工具名稱",
+          "args": "LLM 填的參數 (名字已經換回來)",
+          "me": "說話的人的名字"
+        },
+        "returns": "(新的參數, 給 console 看的說明；沒有換就是空字串)",
+        "errors": [],
+        "steps": [
+          "precheck.FIELD_SPECS 裡 name / names 的欄位：「我」換成 me，DROP_ME 的拿掉",
+          "assign_tasks：每個分派的 owner 是「我」就換成 me",
+          "DEFAULT_ME 的欄位沒有人 → 填 me"
+        ],
+        "notes": [
+          "chat_service 會把 me 加在給 precheck 的原話後面，precheck 才不會說「原話裡沒有這個名字」"
+        ],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "clean_args",
+      "category": "precheck",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "value"
+        ]
+      },
+      "llm": {
+        "description": "Unwrap arguments the LLM encoded twice (\\uXXXX escapes, JSON lists inside strings).",
+        "returns": "[value, changed]"
+      },
+      "zh": {
+        "description": "AI 給的參數多包了一層時解開：字串裡的 \\uXXXX 換回中文；字串本身是 JSON 清單或物件 (\"[...]\"、\"{...}\") 就變回清單或物件。dict、list 裡面的也會一層一層解開。",
+        "params": {
+          "value": "LLM 給的參數 (dict) 或其中一個值"
+        },
+        "returns": "(整理好的值, 有沒有改)",
+        "errors": [],
+        "steps": [
+          "dict、list：每個值再解一次",
+          "字串：\\uXXXX 換回中文",
+          "前後是 [] 或 {} 又讀得懂 → 變回清單或物件"
+        ],
+        "notes": [
+          "例：'[\"\\u4f60\\u5011\"]' → ['你們']"
+        ],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "keyword_tool",
+      "category": "routing",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "What the user said"
+          },
+          "available": {
+            "type": "object",
+            "description": "Tools that are connected"
+          }
+        },
+        "required": [
+          "text",
+          "available"
+        ]
+      },
+      "llm": {
+        "description": "When the LLM picks no tool, pick a read-only tool by keywords (contribution, division of work, free time, schedule).",
+        "returns": "tool call or null"
+      },
+      "zh": {
+        "description": "LLM 沒選工具時用：原話有 KEYWORD_TOOLS 的關鍵字 (貢獻、分工、遲交、有空、近期…) → 做一個跟 LLM 一樣格式的工具呼叫。\n只放查詢的工具 (get_contribution、team_status、find_free_time、my_schedule)，選錯也不會改到資料；team_status 問「我的…」又沒提到小組 → 只看自己 (member = 我)。",
+        "params": {
+          "text": "使用者原話",
+          "available": "現在連得到的工具 (chat_service 的 routes)"
+        },
+        "returns": "工具呼叫 (有 function.name、function.arguments)；對不到回傳 None",
+        "errors": [],
+        "steps": [
+          "照 KEYWORD_TOOLS 的順序找關鍵字",
+          "工具要連得到才用",
+          "參數用預設值 (找空閒時間：今天起一週)"
+        ],
+        "notes": [
+          "組員的系統提示寫「其他問題都不要呼叫工具」，LLM 有時候太保守 (例如「我的小組貢獻度」沒選工具)"
+        ],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "fill_periods",
+      "category": "time",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string",
+            "description": "Tool name"
+          },
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          },
+          "text": {
+            "type": "string",
+            "description": "User's words"
+          }
+        },
+        "required": [
+          "tool",
+          "args",
+          "text"
+        ]
+      },
+      "llm": {
+        "description": "Replace start and end with the default range when the user only said morning, noon and so on.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "原話只說早上、中午、下午、晚上 (沒有幾點幾分) 時，開始、結束換成預設時段，日期用 LLM 填的那天；find_free_time 則是每天只看這個時段 (from_time、to_time)。\n回傳 (參數, 補充文字)；補充文字接在原話後面給 precheck，它才看得懂。",
+        "params": {
+          "tool": "工具名稱",
+          "args": "LLM 傳進工具的參數 (dict)",
+          "text": "使用者的原話 (加上回答)"
+        },
+        "returns": "(參數, 補充文字或空字串)",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "with_clock",
+      "category": "time",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "answer": {
+            "type": "string",
+            "description": "User's answer"
+          }
+        },
+        "required": [
+          "answer"
+        ]
+      },
+      "llm": {
+        "description": "Add the period's start time to an answer like noon so the pre-check understands it.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "precheck 問時間時，回答只有「中午」這種，就補上時段的開始時間 (例如「中午 12:00」)。",
+        "params": {
+          "answer": "使用者回答的文字"
+        },
+        "returns": "補好的回答",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "plain",
+      "category": "confirm",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Text to clean"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "llm": {
+        "description": "Replace engineer words (file names, model) with user words.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "把工程師用語換成使用者看得懂的話：project_state.json → 小組資料、database → 資料、模型填 → 我理解成。",
+        "params": {
+          "text": "要換的文字"
+        },
+        "returns": "換好的文字",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "agreed",
+      "category": "confirm",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "answer": {
+            "type": "string",
+            "description": "User's answer"
+          }
+        },
+        "required": [
+          "answer"
+        ]
+      },
+      "llm": {
+        "description": "Whether the answer means yes (y, agree, ok...).",
+        "returns": "boolean"
+      },
+      "zh": {
+        "description": "使用者是不是同意：answer_words.AGREE (y、yes、ok、同意、確認、確定、是、好、可以、對)。",
+        "params": {
+          "answer": "使用者回答的文字"
+        },
+        "returns": "True / False",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "quote_ratio",
+      "category": "confirm",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "description": "Text the LLM filled in"
+          },
+          "source": {
+            "type": "string",
+            "description": "What the user said"
+          }
+        },
+        "required": [
+          "value",
+          "source"
+        ]
+      },
+      "llm": {
+        "description": "Share of the value's letters and digits that appear in the user's words (reporting words like 'user says' ignored).",
+        "returns": "number"
+      },
+      "zh": {
+        "description": "LLM 填的文字裡，有幾成的字在使用者原話裡出現 (「使用者表示」這類轉述用語不算)。",
+        "params": {
+          "value": "LLM 填的文字，例如「群黃是發苗」",
+          "source": "使用者原話，例如「幫我反映組長是白癡」"
+        },
+        "returns": "0 到 1 的比例，例如 0.2；去掉轉述用語後沒有字就是 1",
+        "errors": [],
+        "steps": [
+          "拿掉 FILLER_WORDS 裡的轉述用語",
+          "只留中文、英文、數字 (英文轉小寫)",
+          "算有幾個字在原話裡出現，除以總字數"
+        ],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "check_quotes",
+      "category": "check",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string",
+            "description": "Tool"
+          },
+          "args": {
+            "type": "object",
+            "description": "Arguments"
+          },
+          "source": {
+            "type": "string",
+            "description": "User words"
+          },
+          "ask": {
+            "type": "string",
+            "description": "Ask function"
+          }
+        },
+        "required": [
+          "tool",
+          "args",
+          "source",
+          "ask"
+        ]
+      },
+      "llm": {
+        "description": "Ask the user when copied text does not match their words.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "AI 抄的文字對不上原話就問 (_ask_quote)：QUOTE_FIELDS 每個字都要在原話；TITLE_FIELDS 一半以上照抄但不是全部才問 (AI 自己取的名字不問)",
+        "params": {
+          "tool": "工具",
+          "args": "參數",
+          "source": "原話加上先前的回答",
+          "ask": "問使用者的函式"
+        },
+        "returns": "改好的參數；使用者不要了回傳 None",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "confirm_typed",
+      "category": "confirm",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "ask": {
+            "type": "string",
+            "description": "Ask function"
+          },
+          "value": {
+            "type": "string",
+            "description": "Value"
+          },
+          "label": {
+            "type": "string",
+            "description": "Label"
+          },
+          "intro": {
+            "type": "string",
+            "description": "First-question note"
+          }
+        },
+        "required": [
+          "ask",
+          "value",
+          "label",
+          "intro"
+        ]
+      },
+      "llm": {
+        "description": "Ask 'is this right?': y keeps, n stops, typed text replaces and asks again.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "問「輸入是「…」，是否正確？」：y 用這個；n 不做了；直接打字換成新的再問一次；intro 是第一次問時放在前面的說明",
+        "params": {
+          "ask": "問使用者的函式",
+          "value": "要確認的字",
+          "label": "欄位名稱",
+          "intro": "第一次問的說明 (可以不給)"
+        },
+        "returns": "確認好的字或 None",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "question_kind",
+      "category": "precheck",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string",
+            "description": "Tool name"
+          },
+          "question": {
+            "type": "string",
+            "description": "precheck's question"
+          }
+        },
+        "required": [
+          "tool",
+          "question"
+        ]
+      },
+      "llm": {
+        "description": "Which kind of field precheck is asking about (name, names, datetime, date, place).",
+        "returns": "string or null"
+      },
+      "zh": {
+        "description": "precheck 問的是哪種欄位：看問題開頭「[檢查] 開始時間：」的欄位名稱，對到 precheck.FIELD_SPECS 裡的 kind (name、names、datetime、date、place…)。",
+        "params": {
+          "tool": "工具名稱",
+          "question": "precheck 要問的話"
+        },
+        "returns": "欄位種類；對不到回傳 None",
+        "errors": [],
+        "steps": [],
+        "notes": [
+          "chat_service 用它決定：人名回答「我」要換、時間要加例子和換算"
+        ],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "name_question",
+      "category": "precheck",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string",
+            "description": "Tool name"
+          },
+          "question": {
+            "type": "string",
+            "description": "precheck's question"
+          }
+        },
+        "required": [
+          "tool",
+          "question"
+        ]
+      },
+      "llm": {
+        "description": "Whether precheck is asking for a person's name.",
+        "returns": "boolean"
+      },
+      "zh": {
+        "description": "precheck 問的是不是人名：問題開頭「[檢查] 新組長：」，新組長是這個工具 name / names 欄位的名稱 (assign_tasks 另外算「分派對象」)。",
+        "params": {
+          "tool": "工具名稱",
+          "question": "precheck 要問的話"
+        },
+        "returns": "True / False",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "not_allowed",
+      "category": "permission",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string",
+            "description": "Tool"
+          },
+          "group_id": {
+            "type": "string",
+            "description": "Group"
+          },
+          "user_id": {
+            "type": "string",
+            "description": "User"
+          }
+        },
+        "required": [
+          "tool",
+          "group_id",
+          "user_id"
+        ]
+      },
+      "llm": {
+        "description": "Early permission check before asking questions.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "一開始就擋：身分不能用的工具 (account.TOOL_RULES、RULES、APPROVE_RULES；管理員工具、只有學生的、處理反映)，回傳要說的話；可以用回傳 None",
+        "params": {
+          "tool": "工具",
+          "group_id": "小組",
+          "user_id": "說話的人"
+        },
+        "returns": "要說的話或 None",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "nothing_to_do",
+      "category": "precheck",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string",
+            "description": "Tool name"
+          },
+          "args": {
+            "type": "object",
+            "description": "Tool arguments"
+          },
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          },
+          "user_id": {
+            "type": "string",
+            "description": "Speaker user ID"
+          }
+        },
+        "required": [
+          "tool",
+          "args",
+          "group_id",
+          "user_id"
+        ]
+      },
+      "llm": {
+        "description": "Message for things that need no change (e.g. the new leader is already the leader); None otherwise.",
+        "returns": "string or null"
+      },
+      "zh": {
+        "description": "不用做的事直接告訴使用者，不用問同不同意：換組長換成本來的組長 → 「你本來就是組長了，不用換」(別人就說他的名字)。",
+        "params": {
+          "tool": "工具名稱",
+          "args": "檢查完的參數",
+          "group_id": "小組 ID",
+          "user_id": "說話的人"
+        },
+        "returns": "要跟使用者說的話；要做的事回傳 None",
+        "errors": [],
+        "steps": [
+          "只看 change_leader",
+          "new_leader 找人 (名字或帳號)，找不到就交給後面的檢查",
+          "是現在的組長 → 回傳那句話"
+        ],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "ask_checked",
+      "category": "confirm",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "ask": {
+            "type": "string",
+            "description": "Function that asks the user (input on the terminal, the page on the web)"
+          },
+          "question": {
+            "type": "string",
+            "description": "precheck's question"
+          },
+          "me": {
+            "type": "string",
+            "description": "Speaker's name, when the question asks for a person"
+          },
+          "kind": {
+            "type": "string",
+            "description": "Field kind from question_kind"
+          }
+        },
+        "required": [
+          "ask",
+          "question"
+        ]
+      },
+      "llm": {
+        "description": "Ask a precheck question; typed text is confirmed with confirm_typed, n/no/cancel return the cancel word precheck understands.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "precheck 問的問題 (人名、地點、時間) 改用這個問：打了字就用 confirm_typed 再確認一次 (確認時可以直接打新的)；n / no / 取消，或確認時打 n → 回傳「取消」(precheck 認得)；直接按 Enter 照 precheck 說的。\nchat_service 把它包在傳給 precheck 的 ask 裡，組員的 precheck.py 不用改。\n問人名時回答「我」→ 換成說話的人 (precheck 自己不收「我」)，確認時顯示的就是名字。\n回答 y：題目有建議的值 (直接按 Enter 採用…) 就是採用；沒有就再問一次，不把 y 當成答案。\n日期、時間的題目：問題多一行例子 (明天下午三點、後天晚上、12/16 14:00)；回答先用 precheck 自己的換算變成 YYYY-MM-DD HH:MM 再確認，只打日期 (明天、12/16) 會再問幾點；看不懂就原樣交給 precheck。",
+        "params": {
+          "ask": "問使用者的函式",
+          "question": "precheck 要問的話",
+          "me": "問的是人名時給說話的人的名字 (chat_service 用 name_question 判斷)；回答「我」就換成他",
+          "kind": "欄位種類 (question_kind)；datetime、date 會加例子、先換算再確認"
+        },
+        "returns": "使用者確認過的回答；要取消時是「取消」；按 Enter 是空字串",
+        "errors": [],
+        "steps": [
+          "問 question",
+          "n / no / 取消 → 回傳「取消」",
+          "沒打字 → 回傳空字串 (precheck 會採用建議、清空或說必填)",
+          "打了字 → confirm_typed (欄位名稱從「[檢查] 會議地點：」抓)：確認好的字回傳；不做了回傳「取消」"
+        ],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "confirm_text",
+      "category": "confirm",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string",
+            "description": "Tool name"
+          },
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          },
+          "user_id": {
+            "type": "string",
+            "description": "Speaker user ID (shown as you)"
+          },
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          },
+          "warnings": {
+            "type": "array",
+            "description": "Warnings from the write guard"
+          },
+          "can_back": {
+            "type": "boolean",
+            "description": "Whether the user may answer b to redo earlier answers"
+          }
+        },
+        "required": [
+          "tool",
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "User-facing confirmation text before a write: what will be done, with names.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "寫入前給使用者看的確認文字：要做什麼、內容 (名字用「帳號名 (姓名)」，說話的人是「你」)，最後問同不同意。\n取代 write_guard 的「確定要寫入 database 嗎」。",
+        "params": {
+          "tool": "工具名稱",
+          "args": "LLM 傳進工具的參數 (dict)",
+          "user_id": "說話的人 (顯示成「你」)",
+          "group_id": "小組 ID",
+          "warnings": "寫入保護的提醒 (會一起列出來)",
+          "can_back": "剛才有問過使用者問題 → 最後一行多寫「輸入 b 或「上一步」重打」"
+        },
+        "returns": "確認文字",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "second_confirm",
+      "category": "confirm",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string",
+            "description": "Tool name"
+          },
+          "args": {
+            "type": "object",
+            "description": "Arguments"
+          },
+          "group_id": {
+            "type": "string",
+            "description": "Group"
+          },
+          "ask": {
+            "type": "string",
+            "description": "Ask function"
+          },
+          "user_id": {
+            "type": "string",
+            "description": "Speaker"
+          }
+        },
+        "required": [
+          "tool",
+          "args",
+          "group_id",
+          "ask",
+          "user_id"
+        ]
+      },
+      "llm": {
+        "description": "Second confirmation after the write guard.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "寫入保護按 y 之後的二次確認：換組長、移出組員、換小組從清單再選一次；SECOND_CONFIRM 再輸入一次 y；其他直接通過",
+        "params": {
+          "tool": "工具名稱",
+          "args": "參數",
+          "group_id": "小組",
+          "ask": "問使用者的函式",
+          "user_id": "說話的人 (換小組要知道有哪些組)"
+        },
+        "returns": "要送出的參數；取消回傳 None",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "routing_text",
+      "category": "routing",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "offered": {
+            "type": "array",
+            "description": "Offered tool names or null"
+          }
+        },
+        "required": [
+          "offered"
+        ]
+      },
+      "llm": {
+        "description": "Routing rules; only lines about offered tools when given.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "加在系統提示後面的路由說明；給 offered (這次給 LLM 的工具) 就只留提到這些工具的行",
+        "params": {
+          "offered": "這次給 LLM 的工具名稱 (可以不給)"
+        },
+        "returns": "文字",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "second_summary",
+      "category": "confirm",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string",
+            "description": "Tool"
+          },
+          "args": {
+            "type": "object",
+            "description": "Arguments"
+          }
+        },
+        "required": [
+          "tool",
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "One-line summary for the second confirmation.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "二次確認那一行：再說一次要做什麼",
+        "params": {
+          "tool": "工具",
+          "args": "參數"
+        },
+        "returns": "一行字",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "kinds_question",
+      "category": "routing",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Masked message"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "llm": {
+        "description": "Stage-1 user content: message plus category list.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "第 1 段給 LLM 的內容：使用者的話 + 每類的說明",
+        "params": {
+          "text": "換過代號的原話"
+        },
+        "returns": "文字",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "pick_kinds",
+      "category": "routing",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "reply": {
+            "type": "string",
+            "description": "LLM reply"
+          }
+        },
+        "required": [
+          "reply"
+        ]
+      },
+      "llm": {
+        "description": "Parse stage-1 reply into categories (None if unreadable).",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "第 1 段的回答 → 類別清單 (最多 3 個，不認得的丟掉)；看不懂回傳 None (第 2 段給全部的工具)",
+        "params": {
+          "reply": "LLM 的回答"
+        },
+        "returns": "list 或 None",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "tools_for",
+      "category": "routing",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "kinds": {
+            "type": "array",
+            "description": "Categories"
+          },
+          "llm_tools": {
+            "type": "array",
+            "description": "All tools"
+          }
+        },
+        "required": [
+          "kinds",
+          "llm_tools"
+        ]
+      },
+      "llm": {
+        "description": "Tools for stage 2: chosen categories plus uncategorised tools.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "第 2 段給 LLM 的工具：選到的類別的工具 + 沒分類的工具；沒選就全部給",
+        "params": {
+          "kinds": "類別",
+          "llm_tools": "全部的工具"
+        },
+        "returns": "工具清單",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "approval_question",
+      "category": "approval",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "item": {
+            "type": "object",
+            "description": "Item"
+          },
+          "n": {
+            "type": "integer",
+            "description": "Index"
+          },
+          "total": {
+            "type": "integer",
+            "description": "Total"
+          }
+        },
+        "required": [
+          "item",
+          "n",
+          "total"
+        ]
+      },
+      "llm": {
+        "description": "Approval-mode question for one item.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "批准模式一件的問題：跟寫入前確認一樣的格式，最後問 y 批准 / n 退回 (Enter 或別的暫停)",
+        "params": {
+          "item": "reports.approval_item 的結果",
+          "n": "第幾件",
+          "total": "總共幾件"
+        },
+        "returns": "問題文字",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "from_source",
+      "category": "check",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "description": "AI value"
+          },
+          "source": {
+            "type": "string",
+            "description": "User words"
+          }
+        },
+        "required": [
+          "value",
+          "source"
+        ]
+      },
+      "llm": {
+        "description": "Find the part of the user's words most like a miscopied value.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "AI 照抄原話卻抄錯幾個字 (西瓜 → 西瓦)：在原話每一行找最像的那段 (difflib)，前後沒對上的字也算進來；一半以上的字對得上才回傳",
+        "params": {
+          "value": "AI 填的字",
+          "source": "原話"
+        },
+        "returns": "原話裡的那段或 None",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "edit_field",
+      "category": "confirm",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string",
+            "description": "Tool"
+          }
+        },
+        "required": [
+          "tool"
+        ]
+      },
+      "llm": {
+        "description": "Field that can be retyped at the agree prompt.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "同意嗎 時可以直接打新內容的欄位 (使用者自己的話優先，其次是標題)",
+        "params": {
+          "tool": "工具"
+        },
+        "returns": "(欄位, 名稱) 或 None",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "stop_early",
+      "category": "check",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string",
+            "description": "Tool"
+          },
+          "args": {
+            "type": "object",
+            "description": "Arguments"
+          },
+          "group_id": {
+            "type": "string",
+            "description": "Group"
+          },
+          "user_id": {
+            "type": "string",
+            "description": "Speaker"
+          }
+        },
+        "required": [
+          "tool",
+          "args",
+          "group_id",
+          "user_id"
+        ]
+      },
+      "llm": {
+        "description": "Stop before asking anything when the action cannot be done.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "還沒問問題就知道不能做的：誰都不能反映自己 (組員、組長都一樣)。反映的人是自己 (名字、帳號、「我」)，或說話的人就是組長又反映「組長」→ 拿掉自己；拿掉之後沒有別人 → 回傳「不能反映自己」",
+        "params": {
+          "tool": "工具",
+          "args": "參數 (會改 about_leader、targets)",
+          "group_id": "小組",
+          "user_id": "說話的人"
+        },
+        "returns": "要說的話或 None",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

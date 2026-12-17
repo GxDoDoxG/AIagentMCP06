@@ -1,0 +1,69 @@
+{
+  "module": "result_cache.py",
+  "llm": {
+    "description": "Cache of read-only tool results in MCP servers, keyed by user, group, args and data file stamps.",
+    "internal": {
+      "_key": "Cache key."
+    }
+  },
+  "zh": {
+    "description": "查詢工具算好的結果存在 dict 裡 (MCP server 用)：同一組、同一個人、同樣的參數，而且用到的資料檔沒變 → 直接拿上次的信封。",
+    "details": [
+      "資料有沒有變：看 database._stamp (資料檔的修改時間和大小)，任何一個變了就重算",
+      "跟時間有關的 (接下來的事、現在之後的空檔)：鑰匙裡有現在時間 (每 10 分鐘一格)",
+      "最多 MAX_ENTRIES (200) 筆，滿了丟最久沒用的；status 不是 ok 的不存",
+      "命中時進度會印「[快取] 資料沒變，用上次算好的結果」"
+    ],
+    "internal": {
+      "_key": "鑰匙：工具、小組、誰、參數、資料檔的章、時間格"
+    }
+  },
+  "functions": [
+    {
+      "name": "cached",
+      "category": "cache",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string",
+            "description": "Tool name"
+          },
+          "sources": {
+            "type": "array",
+            "description": "Data file names"
+          },
+          "skip": {
+            "type": "string",
+            "description": "Optional function"
+          }
+        },
+        "required": [
+          "tool",
+          "sources",
+          "skip"
+        ]
+      },
+      "llm": {
+        "description": "Decorator: reuse a read tool's envelope while its data files are unchanged.",
+        "returns": "function"
+      },
+      "zh": {
+        "description": "包住查詢工具的裝飾器：鑰匙一樣就回傳上次信封的複本；skip(args) 回傳 True 的那次不用快取",
+        "params": {
+          "tool": "工具名稱",
+          "sources": "用到的資料檔 (account、assignment…)",
+          "skip": "可以不給：哪些參數不要用快取"
+        },
+        "returns": "裝飾器",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

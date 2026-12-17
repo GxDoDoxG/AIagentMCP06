@@ -1,0 +1,339 @@
+{
+  "module": "web_common.py",
+  "llm": {
+    "description": "Shared web helpers: login, group and admin guards, CSRF, people lists."
+  },
+  "zh": {
+    "description": "網頁共用的東西：擋沒登入、沒選小組、不是管理員的人 (改網址也進不去)、表單隨機碼 (CSRF)、這組的人的清單。\nsession 存 user_id、account、role、group_id。",
+    "details": []
+  },
+  "functions": [
+    {
+      "name": "me",
+      "category": "session",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Logged-in user ID from the session.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "session 裡登入的人 (user_id)。",
+        "params": {},
+        "returns": "user_id 或 None",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "my_group",
+      "category": "session",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Current group ID from the session.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "session 裡現在的小組 ID。",
+        "params": {},
+        "returns": "group_id 或 None",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "is_admin",
+      "category": "session",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Whether the logged-in user is an admin.",
+        "returns": "boolean"
+      },
+      "zh": {
+        "description": "登入的人是不是管理員。",
+        "params": {},
+        "returns": "True / False",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "login_required",
+      "category": "guard",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "view": {
+            "type": "object",
+            "description": "View function"
+          }
+        },
+        "required": [
+          "view"
+        ]
+      },
+      "llm": {
+        "description": "Decorator: redirect to login if not logged in.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "裝飾器：沒登入就導回登入頁。",
+        "params": {
+          "view": "要保護的路由函式"
+        },
+        "returns": "包好的路由函式",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "group_required",
+      "category": "guard",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "view": {
+            "type": "object",
+            "description": "View function"
+          }
+        },
+        "required": [
+          "view"
+        ]
+      },
+      "llm": {
+        "description": "Decorator: need a chosen group the user belongs to (admin excepted).",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "裝飾器：要先選小組；小組不是自己的 (改了 cookie) 回 403，管理員例外。",
+        "params": {
+          "view": "要保護的路由函式"
+        },
+        "returns": "包好的路由函式",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "admin_required",
+      "category": "guard",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "view": {
+            "type": "object",
+            "description": "View function"
+          }
+        },
+        "required": [
+          "view"
+        ]
+      },
+      "llm": {
+        "description": "Decorator: admin only.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "裝飾器：不是管理員回 403。",
+        "params": {
+          "view": "要保護的路由函式"
+        },
+        "returns": "包好的路由函式",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "csrf_token",
+      "category": "security",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "CSRF token of this session for forms.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "這個 session 的隨機碼，表單放進 csrf 欄位。",
+        "params": {},
+        "returns": "隨機碼",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "check_csrf",
+      "category": "security",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Reject POST without the right CSRF token.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "POST 沒帶對的隨機碼 (表單 csrf 或 X-CSRF 標頭) 就回 400。",
+        "params": {},
+        "returns": "沒有回傳值",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "people_of_group",
+      "category": "group",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          }
+        },
+        "required": [
+          "group_id"
+        ]
+      },
+      "llm": {
+        "description": "People of a group with display labels.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "這組的人 (組長、組員、教授)，顯示名稱是「帳號名 (姓名)」。",
+        "params": {
+          "group_id": "小組 ID"
+        },
+        "returns": "[{id, account, name, label, role}]",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "ids_from_accounts",
+      "category": "group",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "accounts": {
+            "type": "array",
+            "description": "Account names"
+          }
+        },
+        "required": [
+          "accounts"
+        ]
+      },
+      "llm": {
+        "description": "Account names to user IDs.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "帳號名清單換成 ID 清單；找不到丟錯誤。",
+        "params": {
+          "accounts": "帳號名清單"
+        },
+        "returns": "user_id 清單",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "back",
+      "category": "web",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "default": {
+            "type": "string",
+            "description": "URL if there is no previous page"
+          }
+        },
+        "required": []
+      },
+      "llm": {
+        "description": "Redirect to the previous page.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "回上一頁；沒有就到 default (預設主頁)。",
+        "params": {
+          "default": "沒有上一頁時要去的網址"
+        },
+        "returns": "redirect 回應",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

@@ -32,6 +32,9 @@ from common import (
 )
 from write_guard import scan_object_for_injection
 
+import state_store  # 改：讀寫資料改由 state_store.py 處理 (透過 database 的 API)
+import reports  # 改 (reports.py)：新增會議後回報成果、批准、貢獻度三個工具
+
 AGENT = "progress"
 STATE_FILE = Path(__file__).with_name("project_state.json")
 STATUS_LABEL = {"todo": "未開始", "in_progress": "進行中", "done": "已完成", "blocked": "受阻"}
@@ -102,20 +105,13 @@ def today() -> date:
 
 
 def load_state() -> dict:
-    state = {}
-    if STATE_FILE.exists():
-        text = STATE_FILE.read_text(encoding="utf-8-sig").strip()  # 也接受 Windows 記事本的 BOM
-        if text:
-            state = json.loads(text)
-            if not isinstance(state, dict):
-                raise ValueError("project_state.json 根節點必須是 JSON 物件")
-    state.setdefault("members", [])
-    state.setdefault("tasks", [])
-    return state
+    # 改 (state_store.py)：資料透過 database 的 API 讀，不再用 project_state.json；格式跟原本一樣
+    return state_store.load_state()
 
 
 def save_state(state: dict):
-    STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    # 改 (state_store.py)：透過 database 的 API 存
+    state_store.save_state(state)
 
 
 def next_task_id(tasks: list) -> str:
@@ -316,6 +312,9 @@ HANDLERS = {
     "update_task_status": update_task_status,
     "get_progress_report": get_progress_report,
 }
+# 改 (reports.py)：加上 report_done、review_report、get_contribution，原本的工具不變
+TOOLS += reports.TOOLS
+HANDLERS.update(reports.HANDLERS)
 
 
 # ===== 5. JSON-RPC 處理 =====
@@ -338,7 +337,10 @@ def handle_request(req: dict):
     elif method == "tools/list":
         result = {"tools": TOOLS}
     elif method == "tools/call" and params.get("name") in HANDLERS:
-        envelope = HANDLERS[params["name"]](params.get("arguments") or {})
+        args = params.get("arguments") or {}
+        state_store.begin(args, params)  # 改 (state_store.py)：拿出 chat_service 加的 _group_id、_actor，記住進度通知的 progressToken
+        # 改 (account.py 的 TOOL_RULES)：先檢查這個人能不能用這個工具 (add_task 只有組長、教授)
+        envelope = state_store.denied(AGENT, params["name"], args) or HANDLERS[params["name"]](args)
         result = to_mcp_result(envelope)
     else:
         message = f"Unknown method or tool: {method} {params.get('name') or ''}".strip()

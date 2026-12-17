@@ -1,0 +1,112 @@
+{
+  "module": "routes_admin.py",
+  "llm": {
+    "description": "Routes: admin page, create staff accounts, usage log, system settings."
+  },
+  "zh": {
+    "description": "管理員的路由：帳號列表、全部小組 (用組名查)、建老師或管理員帳號、使用紀錄 (篩選帳號、動作、日期)、系統設定 (問 API 要不要開放給所有人)。",
+    "details": []
+  },
+  "functions": [
+    {
+      "name": "admin",
+      "category": "route",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Accounts and groups.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "帳號和小組列表；可以用組名查、直接進入某組。",
+        "params": {},
+        "returns": "網頁",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "staff",
+      "category": "route",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Create a teacher or admin account.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "建老師或管理員帳號 (account.create_staff)。",
+        "params": {},
+        "returns": "導向",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "usage",
+      "category": "route",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Usage log with filters.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "使用紀錄：篩選帳號、動作、日期 (最近 500 筆)。",
+        "params": {},
+        "returns": "網頁",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "settings",
+      "category": "route",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Open the Ask-API page to everyone or only admins.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "系統設定：問 API 開放給所有人，或只給管理員。",
+        "params": {},
+        "returns": "導向",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

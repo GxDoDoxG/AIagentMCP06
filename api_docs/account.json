@@ -1,0 +1,2143 @@
+{
+  "module": "account.py",
+  "llm": {
+    "description": "Rules layer: login, register, roles and permissions (who can change what).",
+    "internal": {
+      "NotAllowed": "Exception for no permission; a DataError with status 403.",
+      "_check_password": "Raise 400 if the password is shorter than MIN_PASSWORD.",
+      "_check_new_account": "Check account format, name and password for a new account.",
+      "_check_people": "Check the people of an item: personal items only the user, group items only group members or faculty."
+    }
+  },
+  "zh": {
+    "description": "規則層：登入、註冊、身分、權限 (誰能改什麼)。\n沒有畫面、不直接開 JSON 檔，資料都透過 database.py。網頁和 MCP 都呼叫這裡，所以規則只寫在一個地方；要不要先問使用者確認 (MCP) 和按鈕放哪裡 (網頁) 不在這裡，這裡只回答「可不可以」。",
+    "details": [
+      "小組動作：先 require(me, 動作, group_id)，再呼叫 database；規則在 RULES 表",
+      "事情：用 add_assignment / edit_assignment / remove_assignment，顏色由 level_for 自動決定",
+      "要批准的：會議分配下來的工作 (kind 是 task)、會議後回報的成果 (kind 是 report)；行程、會議本身不用",
+      "衝突先到組長手上；轉給教授的、或抱怨組長本人的，到教授手上",
+      "密碼用 werkzeug 雜湊；註冊只能是學生，老師和管理員用 python account.py add-teacher / add-admin 建立",
+      "沒有權限丟 NotAllowed (403)，它是 database.DataError 的一種，網頁接 DataError 就會一起接到",
+      "TOOL_RULES：MCP 工具 → 哪些身分可以用；目前 add_task 只有組長、教授 (can_use_tool 判斷，state_store.denied 在 server 裡呼叫)",
+      "管理員通過所有權限檢查 (is_admin)，但資料規則還是要遵守；不算組員、不算貢獻度",
+      "行事曆：同一組的人 (含教授) 可以看彼此的 (calendar_events)，看不到內容的顯示「沒空」",
+      "提出反映的人一律匿名：除了本人誰都看不到 (judgement_for)",
+      "小組：create_group 一定要有教授、set_faculty 至少一位、change_leader 會通知新組長；公告 post_announcement / delete_announcement",
+      "重複的事只改 / 刪一段：split_occurrences、remove_occurrences、edit_occurrences"
+    ],
+    "internal": {
+      "NotAllowed": "沒有權限的錯誤，是 DataError 的一種，status 403",
+      "_check_password": "密碼少於 MIN_PASSWORD 個字就丟 400",
+      "_check_new_account": "新帳號檢查：帳號格式、名字不能空白、密碼長度",
+      "_check_people": "參與的人檢查：個人的事只能放自己，小組的事只能是這組的組員或教授"
+    }
+  },
+  "functions": [
+    {
+      "name": "hash_password",
+      "category": "password",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "password": {
+            "type": "string",
+            "description": "Plain password"
+          }
+        },
+        "required": [
+          "password"
+        ]
+      },
+      "llm": {
+        "description": "Hash a password.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "把密碼變成雜湊，存進資料庫的是雜湊，不是原本的密碼。\n用 Flask 內建的 werkzeug 的 generate_password_hash：每次都會加不同的隨機鹽 (salt)，所以同一個密碼雜湊兩次結果也不一樣，別人拿到雜湊也很難反推密碼。",
+        "params": {
+          "password": "原本的密碼"
+        },
+        "returns": "雜湊字串，例如 \"scrypt:32768:8:1$Xy...$9f3a...\" (開頭是用了哪種算法和參數)",
+        "errors": [],
+        "steps": [
+          "`generate_password_hash(password)`：werkzeug 產生鹽、算雜湊，把算法、鹽、結果組成一個字串"
+        ],
+        "notes": [],
+        "expose_reason": "規則判斷，由網頁和 MCP 程式在動手之前呼叫，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "verify_password",
+      "category": "password",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "password": {
+            "type": "string",
+            "description": "Plain password"
+          },
+          "stored": {
+            "type": "string",
+            "description": "Stored hash"
+          }
+        },
+        "required": [
+          "password",
+          "stored"
+        ]
+      },
+      "llm": {
+        "description": "Check a password against its hash.",
+        "returns": "boolean"
+      },
+      "zh": {
+        "description": "檢查打的密碼跟存的雜湊對不對得上。\n雜湊不能反推回密碼，所以做法是：用雜湊字串裡記的算法和鹽，把打的密碼再算一次，看結果一不一樣。",
+        "params": {
+          "password": "使用者打的密碼",
+          "stored": "資料庫裡存的雜湊"
+        },
+        "returns": "True (對) / False (不對，或雜湊格式不認得)",
+        "errors": [],
+        "steps": [
+          "`check_password_hash(stored or \"\", password)`：注意 werkzeug 的參數順序是雜湊在前、密碼在後",
+          "雜湊格式壞掉會丟 ValueError / TypeError，接住後回傳 False，不會讓網頁當掉"
+        ],
+        "notes": [],
+        "expose_reason": "規則判斷，由網頁和 MCP 程式在動手之前呼叫，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "public_user",
+      "category": "account",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user": {
+            "type": "object",
+            "description": "User record"
+          }
+        },
+        "required": [
+          "user"
+        ]
+      },
+      "llm": {
+        "description": "Remove the password hash from a user record.",
+        "returns": "object | null"
+      },
+      "zh": {
+        "description": "拿掉使用者資料裡的密碼雜湊，給畫面或 LLM 看的都要先經過它。\n雜湊就算不能反推，也不應該送到網頁或 LLM。",
+        "params": {
+          "user": "使用者 dict (database 拿到的)"
+        },
+        "returns": "沒有 password_hash 的使用者 dict；給 None 就回傳 None",
+        "errors": [],
+        "steps": [
+          "dict comprehension：`{k: v for k, v in user.items() if k != \"password_hash\"}`，複製一份，不改到原本的"
+        ],
+        "notes": [],
+        "expose_reason": "規則判斷，由網頁和 MCP 程式在動手之前呼叫，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "register",
+      "category": "account",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "Login account"
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name"
+          },
+          "password": {
+            "type": "string",
+            "description": "Plain password"
+          }
+        },
+        "required": [
+          "account",
+          "name",
+          "password"
+        ]
+      },
+      "llm": {
+        "description": "Register a student account.",
+        "returns": "object (user without hash)"
+      },
+      "zh": {
+        "description": "註冊一個學生帳號 (register.html 用)。\n只能註冊學生：老師和管理員帳號不開放自己註冊，不然誰都能註冊成老師，看到別組的衝突紀錄。密碼在這裡雜湊之後才交給 database.create_user，所以 database 從頭到尾沒看過原本的密碼。",
+        "params": {
+          "account": "登入帳號，英文、數字、底線，3~20 字，例如 \"s1101\"",
+          "name": "名字，例如 \"陳小明\"",
+          "password": "密碼，至少 6 個字"
+        },
+        "returns": "新的使用者 (沒有雜湊)，例如 {\"id\": \"u005\", \"account\": \"s1101\", \"name\": \"陳小明\", \"role\": \"student\", \"created_at\": \"...\"}",
+        "errors": [
+          {
+            "status": 400,
+            "when": "帳號格式不對、名字空白、密碼太短"
+          },
+          {
+            "status": 409,
+            "when": "帳號已經有人用 (database 丟的)"
+          }
+        ],
+        "steps": [
+          "`_check_new_account`：帳號要符合 ACCOUNT_PATTERN (`fullmatch` 整個字串都要符合)、名字不能空白、密碼至少 MIN_PASSWORD 個字",
+          "`hash_password(password)` 算雜湊",
+          "`database.create_user(account, name.strip(), \"student\", 雜湊)`：身分固定是 student",
+          "`public_user(...)` 拿掉雜湊再回傳"
+        ],
+        "notes": [],
+        "expose_reason": "規則判斷，由網頁和 MCP 程式在動手之前呼叫，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "create_staff",
+      "category": "account",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "Login account"
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name"
+          },
+          "password": {
+            "type": "string",
+            "description": "Plain password"
+          },
+          "role": {
+            "type": "string",
+            "description": "teacher or admin"
+          }
+        },
+        "required": [
+          "account",
+          "name",
+          "password",
+          "role"
+        ]
+      },
+      "llm": {
+        "description": "Create a teacher or admin account (command line only).",
+        "returns": "object (user without hash)"
+      },
+      "zh": {
+        "description": "建立老師或管理員帳號。\n只給伺服器管理者在終端機用 (python account.py add-teacher / add-admin)，網頁上沒有這個按鈕。",
+        "params": {
+          "account": "登入帳號",
+          "name": "名字，例如 \"張教授\"",
+          "password": "密碼，至少 6 個字",
+          "role": "身分：teacher 或 admin"
+        },
+        "returns": "新的使用者 (沒有雜湊)",
+        "errors": [
+          {
+            "status": 400,
+            "when": "role 不是 teacher / admin，或帳號、名字、密碼不合格式"
+          },
+          {
+            "status": 409,
+            "when": "帳號重複"
+          }
+        ],
+        "steps": [
+          "role 不是 teacher 或 admin 就丟 400 (學生要用 register)",
+          "其他跟 register 一樣：檢查格式、雜湊、存檔、拿掉雜湊"
+        ],
+        "notes": [],
+        "expose_reason": "規則判斷，由網頁和 MCP 程式在動手之前呼叫，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "login",
+      "category": "account",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "Login account"
+          },
+          "password": {
+            "type": "string",
+            "description": "Plain password"
+          }
+        },
+        "required": [
+          "account",
+          "password"
+        ]
+      },
+      "llm": {
+        "description": "Log in with account and password.",
+        "returns": "object (user without hash) | null"
+      },
+      "zh": {
+        "description": "登入：帳號密碼都對就回傳使用者，不對回傳 None (lobby.html 用)。\n帳號不存在和密碼錯都一樣回傳 None，不告訴對方是哪一個錯，別人就沒辦法用登入頁面試出哪些帳號存在。登入成功後，網頁把回傳的 id 存進 session，再呼叫 database.preload 先載入資料。",
+        "params": {
+          "account": "登入帳號",
+          "password": "密碼"
+        },
+        "returns": "使用者 (沒有雜湊)，例如 {\"id\": \"u001\", \"name\": \"陳小明\", \"role\": \"student\", ...}；不對回傳 None",
+        "errors": [],
+        "steps": [
+          "`database.find_user_by_account(account)` 用帳號找人",
+          "找到而且 `verify_password(password, user[\"password_hash\"])` 是 True → `public_user(user)`",
+          "其他情況都回傳 None"
+        ],
+        "notes": [],
+        "expose_reason": "規則判斷，由網頁和 MCP 程式在動手之前呼叫，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "change_password",
+      "category": "account",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [
+        "user_id"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "description": "User ID"
+          },
+          "old_password": {
+            "type": "string",
+            "description": "Current password"
+          },
+          "new_password": {
+            "type": "string",
+            "description": "New password"
+          }
+        },
+        "required": [
+          "user_id",
+          "old_password",
+          "new_password"
+        ]
+      },
+      "llm": {
+        "description": "Change a user's password after checking the old one.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "改密碼，要先打對舊密碼。\n就算有人拿到你已經登入的電腦，不知道舊密碼也改不了。",
+        "params": {
+          "user_id": "使用者 ID，例如 \"u001\"",
+          "old_password": "舊密碼",
+          "new_password": "新密碼，至少 6 個字"
+        },
+        "returns": "沒有回傳值 (None)",
+        "errors": [
+          {
+            "status": 404,
+            "when": "找不到使用者"
+          },
+          {
+            "status": 403,
+            "when": "舊密碼不對"
+          },
+          {
+            "status": 400,
+            "when": "新密碼太短"
+          }
+        ],
+        "steps": [
+          "`database.get_user(user_id)` 找人，找不到丟 404",
+          "`verify_password(old_password, ...)` 舊密碼不對丟 NotAllowed (403)",
+          "`_check_password(new_password)` 檢查新密碼長度",
+          "`database.update_user(user_id, password_hash=hash_password(new_password))` 存新的雜湊"
+        ],
+        "notes": [],
+        "expose_reason": "規則判斷，由網頁和 MCP 程式在動手之前呼叫，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "role_of",
+      "category": "group",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "description": "User ID"
+          },
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          }
+        },
+        "required": [
+          "user_id",
+          "group_id"
+        ]
+      },
+      "llm": {
+        "description": "Get a user's role in a group.",
+        "returns": "\"leader\" | \"member\" | \"faculty\" | null"
+      },
+      "zh": {
+        "description": "這個人在這組是什麼身分：組長、組員、教授，或不屬於這組。\n其他權限判斷都先呼叫它。實際的判斷在 database.role_in_group，這裡多處理了 group_id 是 None (個人的事) 的情況。",
+        "params": {
+          "user_id": "使用者 ID，例如 \"u001\"",
+          "group_id": "小組 ID，例如 \"g001\""
+        },
+        "returns": "\"leader\"、\"member\"、\"faculty\"；不屬於這組、沒有這組、group_id 是 None 都回傳 None",
+        "errors": [],
+        "steps": [
+          "group_id 有值才呼叫 `database.role_in_group(user_id, group_id)`，沒有就直接回傳 None"
+        ],
+        "notes": [],
+        "expose_reason": "規則判斷，由網頁和 MCP 程式在動手之前呼叫，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "can",
+      "category": "group",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [
+        "user_id"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "description": "User doing it"
+          },
+          "action": {
+            "type": "string",
+            "description": "Action name in RULES"
+          },
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          },
+          "target_id": {
+            "type": "string",
+            "description": "User the action is done to"
+          }
+        },
+        "required": [
+          "user_id",
+          "action",
+          "group_id"
+        ]
+      },
+      "llm": {
+        "description": "Check if a user may do a group action.",
+        "returns": "boolean"
+      },
+      "zh": {
+        "description": "判斷這個人可不可以對這組做這個動作，回傳 True / False。\n規則寫在檔案最上面的 RULES 表 (動作 → 哪些身分可以)，要改規則改表就好，不用改程式。表以外還有「對自己做」的例外：組員自己離開、老師自己加入或退出。",
+        "params": {
+          "user_id": "誰在做 (登入的人，從 session 拿，不能讓 LLM 填)，例如 \"u002\"",
+          "action": "動作：view_group、add_member、remove_member、change_leader、delete_group、add_faculty、remove_faculty",
+          "group_id": "小組 ID，例如 \"g001\"",
+          "target_id": "被操作的人 (例如要踢誰)；對自己做時用來判斷例外，例如自己離開"
+        },
+        "returns": "True (可以) / False (不行)",
+        "errors": [
+          {
+            "status": "ValueError",
+            "when": "動作不在 RULES 裡 (程式寫錯，不是使用者的錯)"
+          }
+        ],
+        "steps": [
+          "action 不在 RULES 裡 → 丟 ValueError，提早發現打錯字",
+          "`role = role_of(user_id, group_id)`，`role in RULES[action]` → True",
+          "`target_id == user_id` (對自己做)：組長或組員自己 remove_member (離開) 可以；教授自己 remove_faculty (退出) 可以",
+          "老師自己 add_faculty：還不屬於這組、這組存在、而且他的帳號身分是 teacher 才可以",
+          "其他都回傳 False"
+        ],
+        "notes": [
+          "組長自己離開這裡會回答可以，但 database.remove_member 會擋 (組長要先換人)"
+        ],
+        "expose_reason": "規則判斷，由網頁和 MCP 程式在動手之前呼叫，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "require",
+      "category": "group",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [
+        "user_id"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "description": "User doing it"
+          },
+          "action": {
+            "type": "string",
+            "description": "Action name in RULES"
+          },
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          },
+          "target_id": {
+            "type": "string",
+            "description": "User the action is done to"
+          }
+        },
+        "required": [
+          "user_id",
+          "action",
+          "group_id"
+        ]
+      },
+      "llm": {
+        "description": "Same as can, but raise 403 if not allowed.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "跟 can 一樣，但不行就直接丟 NotAllowed (403)。\n網頁的 route 和 MCP 工具在呼叫 database 改資料之前先呼叫它，一行就把關：\naccount.require(me, \"add_member\", group_id)\ndatabase.add_member(group_id, user_id)",
+        "params": {
+          "user_id": "誰在做 (登入的人，從 session 拿，不能讓 LLM 填)，例如 \"u002\"",
+          "action": "動作，跟 can 一樣",
+          "group_id": "小組 ID，例如 \"g001\"",
+          "target_id": "被操作的人"
+        },
+        "returns": "可以就什麼都不回傳 (None)，繼續往下做",
+        "errors": [
+          {
+            "status": 403,
+            "when": "沒有權限，訊息例如「沒有權限加組員」(用 ACTION_NAMES 換成中文)"
+          }
+        ],
+        "steps": [
+          "`if not can(...)`：不行就 `raise NotAllowed(f\"沒有權限{ACTION_NAMES[action]}\")`"
+        ],
+        "notes": [],
+        "expose_reason": "規則判斷，由網頁和 MCP 程式在動手之前呼叫，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "level_for",
+      "category": "assignment",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "created_by": {
+            "type": "string",
+            "description": "Creator"
+          },
+          "group_id": {
+            "type": "string",
+            "description": "Group ID or null"
+          },
+          "people": {
+            "type": "array",
+            "description": "Related users"
+          }
+        },
+        "required": [
+          "created_by",
+          "group_id",
+          "people"
+        ]
+      },
+      "llm": {
+        "description": "Decide an item's colour: red, yellow, green or none.",
+        "returns": "\"red\" | \"yellow\" | \"green\" | null"
+      },
+      "zh": {
+        "description": "決定事情的顏色，由程式判斷，使用者不能自己選。\nred 是教授的事：教授建立的，或參與的人有這組的教授；yellow 是組長指派的；green 是其他組員建立的；個人的事 (沒有小組) 沒有顏色，就算是教授自己的事也不是紅色。小組行事曆上有教授的事就是紅色。",
+        "params": {
+          "created_by": "誰建立的，例如 \"u001\"",
+          "group_id": "哪一組；None 是個人的事",
+          "people": "參與的人，user_id 的 list"
+        },
+        "returns": "\"red\"、\"yellow\"、\"green\"；個人的事回傳 None",
+        "errors": [
+          {
+            "status": 404,
+            "when": "有給 group_id 但找不到小組"
+          }
+        ],
+        "steps": [
+          "`group_id is None` → 個人的事，回傳 None",
+          "`faculty = set(group[\"faculty\"])`：這組的教授",
+          "`created_by in faculty or faculty & set(people)` → red；`&` 是兩個 set 的交集，有交集代表參與的人裡有教授",
+          "`created_by == group[\"leader\"]` → yellow",
+          "其他 → green"
+        ],
+        "notes": [
+          "判斷順序很重要：教授優先，所以組長建立、但有教授參與的事是紅色"
+        ],
+        "expose_reason": "規則判斷，由網頁和 MCP 程式在動手之前呼叫，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "can_edit",
+      "category": "assignment",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [
+        "user_id"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "description": "User doing it"
+          },
+          "assignment": {
+            "type": "object",
+            "description": "Item record"
+          }
+        },
+        "required": [
+          "user_id",
+          "assignment"
+        ]
+      },
+      "llm": {
+        "description": "Check if a user may edit or delete an item.",
+        "returns": "boolean"
+      },
+      "zh": {
+        "description": "可不可以改事情的內容 (時間、地點、描述、參與的人)，或刪掉它。\n看顏色決定 (EDIT_RULES 表)：red 只有教授、yellow 組長和教授、green 這組任何人；個人的事只有建立的人自己。",
+        "params": {
+          "user_id": "誰在做 (登入的人，從 session 拿，不能讓 LLM 填)，例如 \"u002\"",
+          "assignment": "一件事情 (database.get_assignment 拿到的 dict，要有 group_id、level、created_by)"
+        },
+        "returns": "True / False",
+        "errors": [],
+        "steps": [
+          "`group_id is None` (個人的事)：`created_by == user_id` 才可以",
+          "其他：`role_of` 拿身分，看 `EDIT_RULES[level]` 裡有沒有這個身分；不屬於這組 (None) 一定不在裡面"
+        ],
+        "notes": [],
+        "expose_reason": "規則判斷，由網頁和 MCP 程式在動手之前呼叫，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "needs_approval",
+      "category": "assignment",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "assignment": {
+            "type": "object",
+            "description": "Item record"
+          }
+        },
+        "required": [
+          "assignment"
+        ]
+      },
+      "llm": {
+        "description": "Check if an item needs approval (meeting tasks and meeting result reports).",
+        "returns": "boolean"
+      },
+      "zh": {
+        "description": "這件事要不要批准。\n要批准的是小組的事、而且 kind 在 NEEDS_APPROVAL 裡：會議分配下來的工作 (task)、會議後回報的成果 (report，reports.py)。行程、會議本身、沒空的時段這些不用批准；以後有其他要批准的種類，加進 NEEDS_APPROVAL 就好。",
+        "params": {
+          "assignment": "一件事情 (database.get_assignment 拿到的 dict，要有 group_id、level、created_by)"
+        },
+        "returns": "True (要批准) / False",
+        "errors": [],
+        "steps": [
+          "`group_id is not None`：個人的事不用批准",
+          "`kind in NEEDS_APPROVAL`：task、report"
+        ],
+        "notes": [],
+        "expose_reason": "規則判斷，由網頁和 MCP 程式在動手之前呼叫，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "can_set_status",
+      "category": "assignment",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [
+        "user_id"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "description": "User doing it"
+          },
+          "assignment": {
+            "type": "object",
+            "description": "Item record"
+          },
+          "status": {
+            "type": "string",
+            "description": "New status"
+          }
+        },
+        "required": [
+          "user_id",
+          "assignment",
+          "status"
+        ]
+      },
+      "llm": {
+        "description": "Check if a user may set an item's status.",
+        "returns": "boolean"
+      },
+      "zh": {
+        "description": "可不可以把事情改成這個狀態。\n一般進度 (todo、in_progress、blocked 卡住、pending_review 送審) 被指派的人自己就能改。會議分配下來、要回報進度的工作 (needs_approval)，改成 approved、done 要有批准權限 (APPROVE_RULES 表)：red 要教授 (期中期末這種大檢查)，yellow、green 組長或教授。不用批准的事 (行程、會議…) 參與的人直接改成完成。個人的事自己決定。",
+        "params": {
+          "user_id": "誰在做 (登入的人，從 session 拿，不能讓 LLM 填)，例如 \"u002\"",
+          "assignment": "一件事情 (database.get_assignment 拿到的 dict，要有 group_id、level、created_by)",
+          "status": "新狀態：todo / in_progress / blocked (卡住) / pending_review (送審) / approved (批准) / done (完成)"
+        },
+        "returns": "True / False",
+        "errors": [
+          {
+            "status": 400,
+            "when": "狀態不在 STATUSES 裡"
+          }
+        ],
+        "steps": [
+          "status 不在 STATUSES → 丟 400",
+          "個人的事：只有建立的人",
+          "不屬於這組 → False",
+          "approved / done 而且 `needs_approval` 是 True：身分要在 `APPROVE_RULES[level]` 裡",
+          "其他狀態：可以改內容的人 (`can_edit`)，或參與這件事的人 (`database.people_of`) 都可以"
+        ],
+        "notes": [],
+        "expose_reason": "規則判斷，由網頁和 MCP 程式在動手之前呼叫，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "add_assignment",
+      "category": "assignment",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [
+        "actor"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "actor": {
+            "type": "string",
+            "description": "User doing it"
+          },
+          "title": {
+            "type": "string",
+            "description": "Title"
+          },
+          "people": {
+            "type": "array",
+            "description": "Related users"
+          },
+          "group_id": {
+            "type": "string",
+            "description": "Group ID or null"
+          },
+          "start": {
+            "type": "string",
+            "description": "Start time"
+          },
+          "end": {
+            "type": "string",
+            "description": "End time"
+          },
+          "due": {
+            "type": "string",
+            "description": "Due date"
+          },
+          "kind": {
+            "type": "string",
+            "description": "task / event / busy / meeting"
+          },
+          "description": {
+            "type": "string",
+            "description": "Details"
+          }
+        },
+        "required": [
+          "actor",
+          "title",
+          "people"
+        ]
+      },
+      "llm": {
+        "description": "Create an item after checking rules; the colour is set automatically.",
+        "returns": "object (item)"
+      },
+      "zh": {
+        "description": "新增一件事：先檢查規則、自動決定顏色，再交給 database.create_assignment 存檔。\n網頁和 MCP 新增事情都要用這個，不要直接呼叫 database 的版本，不然顏色和權限都不會檢查。其他欄位 (start、end、due、kind…) 用 **fields 照樣傳給 database。",
+        "params": {
+          "actor": "誰在做 (登入的人，從 session 拿，不能讓 LLM 填)，例如 \"u002\"",
+          "title": "事情名稱，例如 \"寫第 2 章\"",
+          "people": "參與的人，user_id 的 list；個人的事只能放自己 (或給空 list)",
+          "group_id": "哪一組；不給 (None) 是個人的事",
+          "start": "開始時間 YYYY-MM-DD HH:MM",
+          "end": "結束時間",
+          "due": "期限 YYYY-MM-DD",
+          "kind": "種類：task 任務 / event 行程 / busy 沒空 / meeting 會議",
+          "description": "描述"
+        },
+        "returns": "新的事情，例如 {\"id\": \"a007\", \"group_id\": \"g001\", \"title\": \"寫第 2 章\", \"level\": \"yellow\", \"status\": \"todo\", ...}",
+        "errors": [
+          {
+            "status": 400,
+            "when": "自己設定 level、參與的人不在這組"
+          },
+          {
+            "status": 403,
+            "when": "不是這組的人、個人的事放了別人、沒批准權限卻想直接建立已批准的工作"
+          },
+          {
+            "status": 404,
+            "when": "小組或人找不到"
+          }
+        ],
+        "steps": [
+          "fields 裡有 level → 丟 400，顏色只能由程式決定",
+          "有 group_id 但 `role_of(actor, group_id)` 是 None → 不是這組的人，丟 403",
+          "`_check_people`：個人的事只能放自己 (people 會變成 [actor])；小組的事每個人都要是這組的組員或教授",
+          "`level_for(actor, group_id, people)` 決定顏色",
+          "要批准的工作 (kind 是 task) 想直接建立成 approved / done，先用 `can_set_status` 檢查有沒有批准權限",
+          "有顏色就放進 fields，呼叫 `database.create_assignment(title, actor, people, group_id, **fields)`"
+        ],
+        "notes": [],
+        "expose_reason": "規則判斷，由網頁和 MCP 程式在動手之前呼叫，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "edit_assignment",
+      "category": "assignment",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [
+        "actor"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "actor": {
+            "type": "string",
+            "description": "User doing it"
+          },
+          "assignment_id": {
+            "type": "string",
+            "description": "Item ID"
+          },
+          "people": {
+            "type": "array",
+            "description": "New related users"
+          },
+          "status": {
+            "type": "string",
+            "description": "New status"
+          },
+          "start": {
+            "type": "string",
+            "description": "Start time"
+          },
+          "end": {
+            "type": "string",
+            "description": "End time"
+          },
+          "due": {
+            "type": "string",
+            "description": "Due date"
+          },
+          "description": {
+            "type": "string",
+            "description": "Details"
+          }
+        },
+        "required": [
+          "actor",
+          "assignment_id"
+        ]
+      },
+      "llm": {
+        "description": "Edit an item after checking rules; the colour is re-checked when people change.",
+        "returns": "object (item)"
+      },
+      "zh": {
+        "description": "修改一件事：只改狀態要有改狀態的權限，改其他欄位 (含參與的人) 要有改內容的權限。\n例如組員把被指派的工作改成送審 (pending_review) 可以，但不能改期限；組長才能批准。改了參與的人，顏色會重新判斷，例如加了教授就變紅色。",
+        "params": {
+          "actor": "誰在做 (登入的人，從 session 拿，不能讓 LLM 填)，例如 \"u002\"",
+          "assignment_id": "事情 ID，例如 \"a007\"",
+          "people": "新的參與名單 (整個換掉)",
+          "status": "新狀態",
+          "start": "開始時間",
+          "end": "結束時間",
+          "due": "期限",
+          "description": "描述"
+        },
+        "returns": "改好的事情",
+        "errors": [
+          {
+            "status": 404,
+            "when": "找不到事情"
+          },
+          {
+            "status": 400,
+            "when": "想改 level、參與的人不在這組、狀態不認得"
+          },
+          {
+            "status": 403,
+            "when": "沒有權限改內容或改成這個狀態"
+          }
+        ],
+        "steps": [
+          "`database.get_assignment` 找事情，找不到丟 404；fields 有 level 丟 400",
+          "`fields.pop(\"people\")`、`fields.pop(\"status\")` 先拿出來分開處理",
+          "剩下還有欄位，或有給 people → 要 `can_edit`，不行丟 403",
+          "有給 status → 要 `can_set_status`，不行丟 403",
+          "有給 people → `_check_people` 檢查，`database.set_people` 換名單，再用 `level_for` 重算顏色，變了就一起更新",
+          "最後 `database.update_assignment(assignment_id, **fields)`；什麼都沒要改就直接回傳原本的事情"
+        ],
+        "notes": [],
+        "expose_reason": "規則判斷，由網頁和 MCP 程式在動手之前呼叫，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "remove_assignment",
+      "category": "assignment",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [
+        "actor"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "actor": {
+            "type": "string",
+            "description": "User doing it"
+          },
+          "assignment_id": {
+            "type": "string",
+            "description": "Item ID"
+          }
+        },
+        "required": [
+          "actor",
+          "assignment_id"
+        ]
+      },
+      "llm": {
+        "description": "Delete an item if the user may edit it.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "刪掉一件事，要有改內容的權限 (跟 can_edit 一樣)。\n刪掉時所有人身上的綁定由 database.delete_assignment 一起刪。",
+        "params": {
+          "actor": "誰在做 (登入的人，從 session 拿，不能讓 LLM 填)，例如 \"u002\"",
+          "assignment_id": "事情 ID"
+        },
+        "returns": "沒有回傳值 (None)",
+        "errors": [
+          {
+            "status": 404,
+            "when": "找不到事情"
+          },
+          {
+            "status": 403,
+            "when": "沒有權限"
+          }
+        ],
+        "steps": [
+          "找事情，找不到丟 404",
+          "`can_edit` 不行丟 403",
+          "`database.delete_assignment(assignment_id)`"
+        ],
+        "notes": [],
+        "expose_reason": "規則判斷，由網頁和 MCP 程式在動手之前呼叫，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "busy_only",
+      "category": "calendar",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "assignment": {
+            "type": "object",
+            "description": "Assignment"
+          }
+        },
+        "required": [
+          "assignment"
+        ]
+      },
+      "llm": {
+        "description": "Hidden item: keep times only, title becomes busy.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "看不到內容的事：只留時間，標題換成「沒空」。",
+        "params": {
+          "assignment": "一件事情"
+        },
+        "returns": "只剩時間的事情",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "visible_assignments",
+      "category": "view",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [
+        "viewer"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "viewer": {
+            "type": "string",
+            "description": "User viewing"
+          },
+          "assignments": {
+            "type": "array",
+            "description": "Items"
+          }
+        },
+        "required": [
+          "viewer",
+          "assignments"
+        ]
+      },
+      "llm": {
+        "description": "Filter items for a viewer; others' personal items become busy only.",
+        "returns": "array of item"
+      },
+      "zh": {
+        "description": "整理給這個人看的事情。\n小組的事要是這組的人才看得到；個人的事，自己的看得到全部，別人的只看到「沒空」(busy_only)；管理員看得到每組的事。小組頁面拿 database.group_view 的結果後，先經過它再顯示。",
+        "params": {
+          "viewer": "誰在看 (登入的人，從 session 拿)，例如 \"u002\"",
+          "assignments": "要給他看的事情 (例如 database.group_view 拿到的)"
+        },
+        "returns": "事情的 list (看不到的拿掉，別人的私事換成「沒空」)",
+        "errors": [],
+        "steps": [
+          "每件事看 group_id",
+          "個人的事：`created_by == viewer` 原樣保留，不然換成 `busy_only(a)`",
+          "小組的事：用 roles 記住每組的身分 (同一組只查一次)，屬於這組才留下"
+        ],
+        "notes": [
+          "傳進來的清單由呼叫的人決定 (例如先 require view_group 再拿 group_view)，這裡只負責遮掉不該看的內容"
+        ],
+        "expose_reason": "規則判斷，由網頁和 MCP 程式在動手之前呼叫，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "can_view_calendar",
+      "category": "calendar",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "viewer": {
+            "type": "string",
+            "description": "User ID looking"
+          },
+          "owner": {
+            "type": "string",
+            "description": "Calendar owner ID"
+          }
+        },
+        "required": [
+          "viewer",
+          "owner"
+        ]
+      },
+      "llm": {
+        "description": "Whether viewer may see owner's calendar (self, admin, same group).",
+        "returns": "boolean"
+      },
+      "zh": {
+        "description": "可不可以看這個人的行事曆：自己、管理員、或同一組的人 (含教授)。",
+        "params": {
+          "viewer": "看的人 (user_id)",
+          "owner": "行事曆是誰的 (user_id)"
+        },
+        "returns": "True / False",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "for_faculty",
+      "category": "judgement",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "judgement": {
+            "type": "object",
+            "description": "Conflict record"
+          }
+        },
+        "required": [
+          "judgement"
+        ]
+      },
+      "llm": {
+        "description": "Check if a conflict record goes to faculty (escalated, or about the leader).",
+        "returns": "boolean"
+      },
+      "zh": {
+        "description": "這筆衝突是不是在教授手上。\n衝突先到組長手上談；判斷需要教授處理 (escalated) 的，或被抱怨的是組長本人，才到教授手上。抱怨組長的事交給組長自己處理不公平，所以不用等轉，直接給教授。",
+        "params": {
+          "judgement": "一筆衝突紀錄 (database.list_judgements 拿到的 dict)"
+        },
+        "returns": "True (教授處理) / False (組長處理)",
+        "errors": [],
+        "steps": [
+          "`escalated` 是 True → True",
+          "這組的組長在 `targets` (被抱怨的人) 裡 → True",
+          "其他 False"
+        ],
+        "notes": [],
+        "expose_reason": "規則判斷，由網頁和 MCP 程式在動手之前呼叫，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "can_view_judgement",
+      "category": "judgement",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [
+        "viewer"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "viewer": {
+            "type": "string",
+            "description": "User viewing"
+          },
+          "judgement": {
+            "type": "object",
+            "description": "Conflict record"
+          }
+        },
+        "required": [
+          "viewer",
+          "judgement"
+        ]
+      },
+      "llm": {
+        "description": "Check if a viewer may see a conflict record.",
+        "returns": "boolean"
+      },
+      "zh": {
+        "description": "可不可以看這筆衝突紀錄。\n組長看得到這組的衝突，但看不到抱怨自己的；教授看得到在他手上的 (for_faculty)；提出的人看得到自己提的。",
+        "params": {
+          "viewer": "誰在看 (登入的人，從 session 拿)，例如 \"u002\"",
+          "judgement": "一筆衝突紀錄 (database.list_judgements 拿到的 dict)"
+        },
+        "returns": "True / False",
+        "errors": [],
+        "steps": [
+          "`submitter == viewer` → True",
+          "身分是 leader → 自己不在 `targets` 裡才 True (看不到抱怨自己的)",
+          "身分是 faculty 而且 `for_faculty` 是 True → True",
+          "其他 False"
+        ],
+        "notes": [],
+        "expose_reason": "規則判斷，由網頁和 MCP 程式在動手之前呼叫，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "judgement_for",
+      "category": "judgement",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "viewer": {
+            "type": "string",
+            "description": "User ID looking"
+          },
+          "judgement": {
+            "type": "object",
+            "description": "Judgement record"
+          }
+        },
+        "required": [
+          "viewer",
+          "judgement"
+        ]
+      },
+      "llm": {
+        "description": "Viewer's version; submitter hidden except for the submitter.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "viewer 看得到的版本；提出的人一律匿名，除了本人 submitter 都是 None。",
+        "params": {
+          "viewer": "看的人 (user_id)",
+          "judgement": "一筆衝突 / 反映紀錄"
+        },
+        "returns": "衝突紀錄或 None",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "visible_judgements",
+      "category": "judgement",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [
+        "viewer"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "viewer": {
+            "type": "string",
+            "description": "User viewing"
+          },
+          "group_id": {
+            "type": "string",
+            "description": "Only this group"
+          },
+          "status": {
+            "type": "string",
+            "description": "Only this status"
+          }
+        },
+        "required": [
+          "viewer"
+        ]
+      },
+      "llm": {
+        "description": "List the conflict records a viewer may see.",
+        "returns": "array of record"
+      },
+      "zh": {
+        "description": "列出這個人看得到的衝突紀錄 (調解頁面用)。\n從 database.list_judgements 拿，每筆都經過 judgement_for 過濾和遮名字。",
+        "params": {
+          "viewer": "誰在看 (登入的人，從 session 拿)，例如 \"u002\"",
+          "group_id": "只看這組",
+          "status": "只看這個狀態"
+        },
+        "returns": "紀錄的 list；組長是這組全部，教授是轉給教授的，提出的人是自己提的",
+        "errors": [],
+        "steps": [
+          "`database.list_judgements(group_id, status)` 拿紀錄",
+          "每筆用 `judgement_for`，看不到的 (None) 拿掉"
+        ],
+        "notes": [],
+        "expose_reason": "規則判斷，由網頁和 MCP 程式在動手之前呼叫，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "can_handle_judgement",
+      "category": "judgement",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [
+        "viewer"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "viewer": {
+            "type": "string",
+            "description": "User viewing"
+          },
+          "judgement": {
+            "type": "object",
+            "description": "Conflict record"
+          }
+        },
+        "required": [
+          "viewer",
+          "judgement"
+        ]
+      },
+      "llm": {
+        "description": "Check if a viewer may handle a conflict record.",
+        "returns": "boolean"
+      },
+      "zh": {
+        "description": "可不可以處理這筆衝突 (改狀態、轉給教授)。\n在誰手上就是誰處理：在教授手上 (轉給教授了，或抱怨的是組長) 由教授處理，其他由組長處理。",
+        "params": {
+          "viewer": "誰在看 (登入的人，從 session 拿)，例如 \"u002\"",
+          "judgement": "一筆衝突紀錄 (database.list_judgements 拿到的 dict)"
+        },
+        "returns": "True / False",
+        "errors": [],
+        "steps": [
+          "`for_faculty` 是 True → 身分要是 faculty；不然身分要是 leader"
+        ],
+        "notes": [],
+        "expose_reason": "規則判斷，由網頁和 MCP 程式在動手之前呼叫，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "main",
+      "category": "cli",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Command line: create a teacher or admin account.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "指令：建立老師或管理員帳號。\npython account.py add-teacher 或 add-admin，照提示輸入帳號、名字、密碼；密碼用 getpass 輸入，打的時候畫面不會顯示。",
+        "params": {},
+        "returns": "無",
+        "errors": [],
+        "steps": [
+          "`sys.argv` 不是 add-teacher / add-admin → 印用法，SystemExit(1)",
+          "`input()` 問帳號、名字，`getpass.getpass()` 問密碼",
+          "`create_staff(...)` 建立；失敗印原因，SystemExit(1)"
+        ],
+        "notes": [],
+        "expose_reason": "規則判斷，由網頁和 MCP 程式在動手之前呼叫，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "can_use_tool",
+      "category": "permission",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "description": "User ID"
+          },
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          },
+          "tool": {
+            "type": "string",
+            "description": "Tool name"
+          }
+        },
+        "required": [
+          "user_id",
+          "group_id",
+          "tool"
+        ]
+      },
+      "llm": {
+        "description": "Whether the user may use this MCP tool in the group (TOOL_RULES).",
+        "returns": "boolean"
+      },
+      "zh": {
+        "description": "這個人在這組能不能用這個 MCP 工具 (TOOL_RULES)；沒列的工具大家都可以 (管理員都可以)。",
+        "params": {
+          "user_id": "使用者 ID",
+          "group_id": "小組 ID",
+          "tool": "工具名稱"
+        },
+        "returns": "True / False",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "is_admin",
+      "category": "permission",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "description": "User ID"
+          }
+        },
+        "required": [
+          "user_id"
+        ]
+      },
+      "llm": {
+        "description": "Whether the user is an admin (passes every rule).",
+        "returns": "boolean"
+      },
+      "zh": {
+        "description": "是不是管理員；管理員通過所有權限檢查，但資料規則還是要遵守。",
+        "params": {
+          "user_id": "使用者 ID"
+        },
+        "returns": "True / False",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "display_name",
+      "category": "user",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "description": "User ID"
+          }
+        },
+        "required": [
+          "user_id"
+        ]
+      },
+      "llm": {
+        "description": "Name for people: account (name).",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "給人看的名字：帳號名 (姓名)，例如 xiaoming01 (小明)。",
+        "params": {
+          "user_id": "使用者 ID"
+        },
+        "returns": "顯示名稱",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "calendar_events",
+      "category": "calendar",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "viewer": {
+            "type": "string",
+            "description": "User ID looking"
+          },
+          "owner_ids": {
+            "type": "array",
+            "description": "User IDs"
+          },
+          "start": {
+            "type": "string",
+            "description": "Start YYYY-MM-DD HH:MM"
+          },
+          "end": {
+            "type": "string",
+            "description": "End time YYYY-MM-DD HH:MM"
+          }
+        },
+        "required": [
+          "viewer",
+          "owner_ids",
+          "start",
+          "end"
+        ]
+      },
+      "llm": {
+        "description": "Expanded events of several people; hidden ones shown as busy.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "這些人在這段時間的事 (重複的展開)，每筆多了 owners；看不到內容的 (別人的私事、別組的事) 只顯示「沒空」。",
+        "params": {
+          "viewer": "看的人 (user_id)",
+          "owner_ids": "要看誰的行事曆 (user_id 清單)",
+          "start": "開始 YYYY-MM-DD HH:MM",
+          "end": "結束時間 YYYY-MM-DD HH:MM"
+        },
+        "returns": "事情清單",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "handle_judgement",
+      "category": "judgement",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "actor": {
+            "type": "string",
+            "description": "User ID doing the action"
+          },
+          "judgement_id": {
+            "type": "string",
+            "description": "Judgement ID"
+          },
+          "status": {
+            "type": "string",
+            "description": "New status: open, in_progress or closed"
+          },
+          "result": {
+            "type": "string",
+            "description": "Handling result"
+          },
+          "escalate": {
+            "type": "boolean",
+            "description": "Send to the teacher"
+          }
+        },
+        "required": [
+          "actor",
+          "judgement_id"
+        ]
+      },
+      "llm": {
+        "description": "Handle a judgement: status, result, escalate; notifies.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "處理衝突或反映：改狀態、寫結果、轉給教授；轉教授、結案都會通知。",
+        "params": {
+          "actor": "做這個動作的人 (user_id)",
+          "judgement_id": "衝突 / 反映 ID",
+          "status": "新的狀態：open 待處理 / in_progress 處理中 / closed 結案",
+          "result": "處理結果",
+          "escalate": "要不要轉給教授"
+        },
+        "returns": "處理後的紀錄",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "has_faculty",
+      "category": "group",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          }
+        },
+        "required": [
+          "group_id"
+        ]
+      },
+      "llm": {
+        "description": "Whether the group has a teacher.",
+        "returns": "boolean"
+      },
+      "zh": {
+        "description": "這組有沒有指導教授 (沒有就不能用聊天)。",
+        "params": {
+          "group_id": "小組 ID"
+        },
+        "returns": "True / False",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "create_group",
+      "category": "group",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "actor": {
+            "type": "string",
+            "description": "User ID doing the action"
+          },
+          "name": {
+            "type": "string",
+            "description": "Group name"
+          },
+          "goal": {
+            "type": "string",
+            "description": "Group goal"
+          },
+          "member_accounts": {
+            "type": "array",
+            "description": "Member account names"
+          },
+          "faculty_ids": {
+            "type": "array",
+            "description": "Teacher user IDs (at least one)"
+          },
+          "leader_account": {
+            "type": "string",
+            "description": "Leader account (admin only)"
+          }
+        },
+        "required": [
+          "actor",
+          "name",
+          "goal",
+          "member_accounts",
+          "faculty_ids"
+        ]
+      },
+      "llm": {
+        "description": "Create a group from the web (creator leads, needs a teacher).",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "網頁建立小組：建立的學生是組長 (管理員要指定)；組員要是已有的學生帳號；至少一位教授。",
+        "params": {
+          "actor": "做這個動作的人 (user_id)",
+          "name": "小組名稱",
+          "goal": "小組目標",
+          "member_accounts": "組員的帳號名",
+          "faculty_ids": "指導教授的 ID (至少一位)",
+          "leader_account": "組長帳號名 (管理員建立時要給)"
+        },
+        "returns": "小組",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "add_member_by_account",
+      "category": "group",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "actor": {
+            "type": "string",
+            "description": "User ID doing the action"
+          },
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          },
+          "login": {
+            "type": "string",
+            "description": "Account name"
+          }
+        },
+        "required": [
+          "actor",
+          "group_id",
+          "login"
+        ]
+      },
+      "llm": {
+        "description": "Add a member by account name.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "用帳號名加組員 (要有權限、對方要是學生)。",
+        "params": {
+          "actor": "做這個動作的人 (user_id)",
+          "group_id": "小組 ID",
+          "login": "帳號名"
+        },
+        "returns": "小組",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "set_faculty",
+      "category": "group",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "actor": {
+            "type": "string",
+            "description": "User ID doing the action"
+          },
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          },
+          "teacher_ids": {
+            "type": "array",
+            "description": "Teacher user IDs (at least one)"
+          }
+        },
+        "required": [
+          "actor",
+          "group_id",
+          "teacher_ids"
+        ]
+      },
+      "llm": {
+        "description": "Set the teachers of a group (at least one).",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "改指導教授：選的就是新名單 (至少一位老師)。",
+        "params": {
+          "actor": "做這個動作的人 (user_id)",
+          "group_id": "小組 ID",
+          "teacher_ids": "老師的 ID (至少一位)"
+        },
+        "returns": "小組",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "change_leader",
+      "category": "group",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "actor": {
+            "type": "string",
+            "description": "User ID doing the action"
+          },
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          },
+          "new_leader_id": {
+            "type": "string",
+            "description": "New leader user ID"
+          }
+        },
+        "required": [
+          "actor",
+          "group_id",
+          "new_leader_id"
+        ]
+      },
+      "llm": {
+        "description": "Change the leader and notify them.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "換組長 (組長、教授、管理員)；新組長要是組員，會通知新組長。",
+        "params": {
+          "actor": "做這個動作的人 (user_id)",
+          "group_id": "小組 ID",
+          "new_leader_id": "新組長 (user_id)"
+        },
+        "returns": "小組",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "post_announcement",
+      "category": "announcement",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "actor": {
+            "type": "string",
+            "description": "User ID doing the action"
+          },
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          },
+          "text": {
+            "type": "string",
+            "description": "Announcement text"
+          }
+        },
+        "required": [
+          "actor",
+          "group_id",
+          "text"
+        ]
+      },
+      "llm": {
+        "description": "Post an announcement with the author's role.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "發公告，存發的人當時的身分。",
+        "params": {
+          "actor": "做這個動作的人 (user_id)",
+          "group_id": "小組 ID",
+          "text": "公告內容"
+        },
+        "returns": "公告",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "can_delete_announcement",
+      "category": "announcement",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "description": "User ID"
+          },
+          "announcement": {
+            "type": "object",
+            "description": "Announcement"
+          }
+        },
+        "required": [
+          "user_id",
+          "announcement"
+        ]
+      },
+      "llm": {
+        "description": "Who may delete: author, leader, teacher, admin.",
+        "returns": "boolean"
+      },
+      "zh": {
+        "description": "刪公告的權限：發的人、組長、教授、管理員。",
+        "params": {
+          "user_id": "使用者 ID",
+          "announcement": "一則公告"
+        },
+        "returns": "True / False",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "delete_announcement",
+      "category": "announcement",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "actor": {
+            "type": "string",
+            "description": "User ID doing the action"
+          },
+          "announcement_id": {
+            "type": "string",
+            "description": "Announcement ID"
+          }
+        },
+        "required": [
+          "actor",
+          "announcement_id"
+        ]
+      },
+      "llm": {
+        "description": "Delete an announcement with permission check.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "刪公告 (先檢查權限)。",
+        "params": {
+          "actor": "做這個動作的人 (user_id)",
+          "announcement_id": "公告 ID"
+        },
+        "returns": "沒有回傳值",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "pending_approvals",
+      "category": "approval",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "viewer": {
+            "type": "string",
+            "description": "User ID looking"
+          },
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          }
+        },
+        "required": [
+          "viewer",
+          "group_id"
+        ]
+      },
+      "llm": {
+        "description": "Items waiting for the viewer's approval.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "等 viewer 批准的：送審中、有權限、而且沒參加 (不能批准自己的)。",
+        "params": {
+          "viewer": "看的人 (user_id)",
+          "group_id": "小組 ID"
+        },
+        "returns": "事情清單",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "split_occurrences",
+      "category": "repeat",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "actor": {
+            "type": "string",
+            "description": "User ID doing the action"
+          },
+          "assignment_id": {
+            "type": "string",
+            "description": "Assignment ID"
+          },
+          "from_day": {
+            "type": "string",
+            "description": "First day YYYY-MM-DD"
+          },
+          "to_day": {
+            "type": "string",
+            "description": "Last day YYYY-MM-DD, or None for all after"
+          }
+        },
+        "required": [
+          "actor",
+          "assignment_id",
+          "from_day"
+        ]
+      },
+      "llm": {
+        "description": "Split a repeating item so a date range becomes its own series.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "把重複的事在 [from_day, to_day] 的那幾次切出來變成獨立的一串，前後各自一串。",
+        "params": {
+          "actor": "做這個動作的人 (user_id)",
+          "assignment_id": "事情 ID",
+          "from_day": "從哪天 (含)",
+          "to_day": "到哪天 (含)；None 是之後全部"
+        },
+        "returns": "切出來那串的 ID 或 None",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "remove_occurrences",
+      "category": "repeat",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "actor": {
+            "type": "string",
+            "description": "User ID doing the action"
+          },
+          "assignment_id": {
+            "type": "string",
+            "description": "Assignment ID"
+          },
+          "from_day": {
+            "type": "string",
+            "description": "First day YYYY-MM-DD"
+          },
+          "to_day": {
+            "type": "string",
+            "description": "Last day YYYY-MM-DD, or None for all after"
+          }
+        },
+        "required": [
+          "actor",
+          "assignment_id",
+          "from_day"
+        ]
+      },
+      "llm": {
+        "description": "Delete the occurrences in a date range.",
+        "returns": "integer"
+      },
+      "zh": {
+        "description": "刪掉 [from_day, to_day] 那幾次 (前後剩下的各自變成一串)。",
+        "params": {
+          "actor": "做這個動作的人 (user_id)",
+          "assignment_id": "事情 ID",
+          "from_day": "從哪天 (含)",
+          "to_day": "到哪天 (含)；None 是之後全部"
+        },
+        "returns": "刪掉幾次",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "edit_occurrences",
+      "category": "repeat",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "actor": {
+            "type": "string",
+            "description": "User ID doing the action"
+          },
+          "assignment_id": {
+            "type": "string",
+            "description": "Assignment ID"
+          },
+          "from_day": {
+            "type": "string",
+            "description": "First day YYYY-MM-DD"
+          },
+          "to_day": {
+            "type": "string",
+            "description": "Last day YYYY-MM-DD, or None for all after"
+          }
+        },
+        "required": [
+          "actor",
+          "assignment_id",
+          "from_day"
+        ]
+      },
+      "llm": {
+        "description": "Edit only the occurrences in a date range.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "只改 [from_day, to_day] 那幾次：先切出來再改。",
+        "params": {
+          "actor": "做這個動作的人 (user_id)",
+          "assignment_id": "事情 ID",
+          "from_day": "從哪天 (含)",
+          "to_day": "到哪天 (含)；None 是之後全部"
+        },
+        "returns": "改好的那串",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

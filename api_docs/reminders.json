@@ -1,0 +1,113 @@
+{
+  "module": "reminders.py",
+  "llm": {
+    "description": "Nudge a member: only the leader (or admin) nudges directly; others ask the leader."
+  },
+  "zh": {
+    "description": "催促組員 (網頁組員頁的按鈕和 MCP 的 nudge_member 共用)。\n只有組長 (和管理員) 可以直接催；組員、教授說的變成請組長催；不能催自己、不能催組長；上一次沒讀就不重複送。",
+    "details": []
+  },
+  "functions": [
+    {
+      "name": "unfinished",
+      "category": "nudge",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          },
+          "uid": {
+            "type": "string",
+            "description": "User ID"
+          },
+          "task": {
+            "type": "string",
+            "description": "Task title or code (optional)"
+          }
+        },
+        "required": [
+          "group_id",
+          "uid"
+        ]
+      },
+      "llm": {
+        "description": "Unfinished work of a member in the group.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "這個人在這組還沒完成的工作 (有期限的先列)；有給 task 就只留對得上的。",
+        "params": {
+          "group_id": "小組 ID",
+          "uid": "使用者 ID",
+          "task": "哪件工作 (標題或代號，可以不填)"
+        },
+        "returns": "事情清單",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "nudge",
+      "category": "nudge",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "actor": {
+            "type": "string",
+            "description": "User ID doing the action"
+          },
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          },
+          "target_id": {
+            "type": "string",
+            "description": "User ID to nudge"
+          },
+          "task": {
+            "type": "string",
+            "description": "Task title or code (optional)"
+          },
+          "message": {
+            "type": "string",
+            "description": "Extra words (optional)"
+          }
+        },
+        "required": [
+          "actor",
+          "group_id",
+          "target_id"
+        ]
+      },
+      "llm": {
+        "description": "Nudge a member or ask the leader to; returns where it was sent.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "催促：組長直接通知對方並附上沒完成的工作；其他人改成通知組長。",
+        "params": {
+          "actor": "做這個動作的人 (user_id)",
+          "group_id": "小組 ID",
+          "target_id": "要催促的人 (user_id)",
+          "task": "哪件工作 (標題或代號，可以不填)",
+          "message": "要附的話 (可以不填)"
+        },
+        "returns": "{sent_to, target, unfinished, text}",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

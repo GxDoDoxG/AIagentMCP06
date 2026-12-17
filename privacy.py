@@ -3,12 +3,12 @@ privacy.py  執行紀錄的隱私處理 (紀錄與隱私)
 
 common.log_run() 寫入 agent_runs.jsonl 之前，用 sanitize_run() 處理整份紀錄：
 
-1. 不保存原始輸入：user_input 只留字數。
-   evidence 欄位 (模型抄下的使用者原句) 也只留字數；display 等其他欄位裡
-   出現的原話或原句，一律換成「[原句已移除]」。
-2. 遮蔽組員姓名：姓名換成「成員1、成員2…」，同一筆紀錄內同一人用同一個代號。
-   - 名單來源：project_state.json 的成員與任務負責人，以及信封內
-     parties / members / owner / name 這類欄位的值 (含 meta.arguments)。
+1. 不保存原始輸入：user_input 只留字數；信封裡任何地方出現的原話 (例如寫入保護擋下
+   提示注入時，meta.arguments.user_input 會放整句原話) 也換成 [原話已移除]。
+2. 遮蔽組員姓名：姓名和帳號名換成「成員1、成員2…」，同一筆紀錄內同一人用同一個代號。
+   - 名單來源：網頁版的帳號資料 (data/account.json 的姓名與帳號)、命令列版的
+     project_state.json，以及信封內 parties / members / owner / name 這類欄位的值。
+   - name_mask 的代號 (USER_u003) 本身不是姓名，保留，方便對照使用紀錄。
    - 另外記錄每個代號「是否出現在使用者原話中」(names_in_input)，
      原話不保存，仍然可以從紀錄看出模型是否編造了原話沒提到的人。
 3. 遮蔽金鑰：.env 與環境變數中名稱含 KEY / TOKEN / SECRET / PASSWORD 的值，
@@ -30,17 +30,16 @@ STATE_FILE = BASE_DIR / "project_state.json"
 ENV_FILE = BASE_DIR / ".env"
 
 REDACTED = "[REDACTED]"
+INPUT_REMOVED = "[原話已移除]"
 NAME_LABEL = "成員"
+INPUT_KEYS = {"user_input", "original_input", "raw_input", "utterance"}  # 這些欄位的值一定是原話
+MIN_ECHO_LEN = 4  # 原話至少幾個字才去信封裡找 (太短會誤刪一般字)
 
 # 信封中存放人名的欄位 (任何層級)
 NAME_KEYS = {"parties", "members", "owner", "name", "attendees", "assignee"}
 # 這些不是組員姓名，不遮蔽
 NOT_NAMES = {"我", "我們", "自己", "本人", "大家", "全組", "i", "me", "we", "us",
              "nothing", "none", "null", "n/a", "not mentioned", "unknown"}
-# 存放使用者原句的欄位 (任何層級)：值只留字數
-RAW_TEXT_KEYS = {"evidence"}
-RAW_REMOVED = "[原句已移除]"
-MIN_RAW_LEN = 4   # 太短的片段 (例如「好」) 不拿來全文取代，避免誤刪一般文字
 SECRET_ENV_HINTS = ("KEY", "TOKEN", "SECRET", "PASSWORD")
 MIN_SECRET_LEN = 6
 
@@ -104,7 +103,7 @@ def _split(value) -> list:
 
 
 def _is_name(text: str) -> bool:
-    if text.lower() in NOT_NAMES or REDACTED in text:
+    if text.lower() in NOT_NAMES or REDACTED in text or text.startswith("USER_u"):
         return False
     if len(text) > 20:  # 太長的是句子，不是名字
         return False
@@ -126,6 +125,20 @@ def load_state_names(state_file: Path = None) -> list:
     for t in state.get("tasks", []) or []:
         if isinstance(t, dict):
             names += _split(t.get("owner"))
+    return names
+
+
+def load_account_names() -> list:
+    """網頁版：data/account.json 裡每個人的姓名與帳號名；讀不到 (例如命令列版) 就回傳空清單"""
+    try:
+        import database
+        users = database.list_users()
+    except Exception:
+        return []
+    names = []
+    for u in users:
+        names += _split(u.get("name"))
+        names += _split(u.get("account"))
     return names
 
 
@@ -173,58 +186,22 @@ class NameMasker:
                 for name, label in self.labels.items() if name.lower() in self.involved}
 
 
-# ===== 3. 原始輸入 =====
-def collect_raw_texts(obj) -> list:
-    """遞迴找出 RAW_TEXT_KEYS 欄位裡的原句"""
-    texts = []
-    if isinstance(obj, dict):
-        for key, value in obj.items():
-            if key in RAW_TEXT_KEYS:
-                items = value if isinstance(value, list) else [value]
-                texts += [v.strip() for v in items if isinstance(v, str) and v.strip()]
-            else:
-                texts += collect_raw_texts(value)
-    elif isinstance(obj, list):
-        for item in obj:
-            texts += collect_raw_texts(item)
-    return texts
+# ===== 3. 原話 =====
+def remove_input(obj, user_input: str):
+    """拿掉信封裡的原話：INPUT_KEYS 欄位整個換掉；其他字串裡出現整句原話的部分也換掉"""
+    text = (user_input or "").strip()
 
+    def walk(o):
+        if isinstance(o, dict):
+            return {k: (INPUT_REMOVED if k in INPUT_KEYS and isinstance(v, str) and v.strip() else walk(v))
+                    for k, v in o.items()}
+        if isinstance(o, list):
+            return [walk(v) for v in o]
+        if isinstance(o, str) and len(text) >= MIN_ECHO_LEN and text in o:
+            return o.replace(text, INPUT_REMOVED)
+        return o
 
-def _drop_raw_fields(obj):
-    """RAW_TEXT_KEYS 欄位的值改成只記字數，保留原本是字串或清單的型態"""
-    def summary(v):
-        return f"{RAW_REMOVED} {len(v.strip())} 字" if isinstance(v, str) and v.strip() else v
-
-    if isinstance(obj, dict):
-        out = {}
-        for key, value in obj.items():
-            if key in RAW_TEXT_KEYS:
-                out[key] = [summary(v) for v in value] if isinstance(value, list) else summary(value)
-            else:
-                out[key] = _drop_raw_fields(value)
-        return out
-    if isinstance(obj, list):
-        return [_drop_raw_fields(v) for v in obj]
-    return obj
-
-
-def remove_raw_text(obj, user_input: str = ""):
-    """
-    移除整份信封中的使用者原話：
-      1. evidence 這類欄位只留字數
-      2. 其他欄位 (例如 display 的「回報原句: …」) 裡出現原話或原句的地方換成 [原句已移除]
-    """
-    raw = [user_input.strip()] if user_input and user_input.strip() else []
-    raw += collect_raw_texts(obj)
-    # 長的先換：原話包含 evidence 時，整句會先被換掉
-    raw = sorted({r for r in raw if len(r) >= MIN_RAW_LEN}, key=len, reverse=True)
-
-    def strip_text(text: str) -> str:
-        for r in raw:
-            text = text.replace(r, RAW_REMOVED)
-        return text
-
-    return _walk(_drop_raw_fields(obj), strip_text)
+    return walk(obj)
 
 
 # ===== 4. 遞迴遮蔽 =====
@@ -240,16 +217,16 @@ def _walk(obj, fn):
 
 def sanitize_run(envelope: dict, user_input: str = "", model: str = "",
                  state_file: Path = None, env_file: Path = None) -> dict:
-    """回傳可以寫進紀錄的內容：不含原始輸入 (含 evidence 原句)、姓名、金鑰"""
+    """回傳可以寫進紀錄的內容：不含原始輸入、姓名、金鑰"""
     env = copy.deepcopy(envelope) if isinstance(envelope, dict) else {"raw": str(envelope)}
     user_input = user_input or ""
     secrets = load_secrets(env_file)
 
-    # 先移除原話，再遮金鑰，最後找名字 (避免金鑰被當成名字)
-    env = remove_raw_text(env, user_input)
+    # 順序：先拿掉原話，再遮金鑰，最後遮名字 (避免金鑰被當成名字)
+    env = remove_input(env, user_input)
     env = _walk(env, lambda s: redact_secrets(s, secrets))
     involved = collect_names(env)
-    masker = NameMasker(involved + load_state_names(state_file), involved)
+    masker = NameMasker(involved + load_state_names(state_file) + load_account_names(), involved)
     env = _walk(env, masker.mask)
 
     return {

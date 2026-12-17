@@ -1,0 +1,195 @@
+{
+  "module": "admin_server.py",
+  "llm": {
+    "description": "Admin agent server: reset passwords, create accounts, settings, usage log (admins only).",
+    "internal": {
+      "_admin": "Admin check.",
+      "_user": "Account or name to a user.",
+      "_settings_lines": "Settings as lines."
+    }
+  },
+  "zh": {
+    "description": "管理員 Agent 的 MCP server (只有管理員能用)：重設密碼、建立帳號、看 / 改系統設定、使用紀錄。\n密碼不經過 AI：AI 只填帳號，chat_service 在同意、二次確認之後另外問密碼 (畫面上是 ***)，放在 _secret 送來，這裡第一行就拿出來，信封和紀錄裡都不會有。",
+    "details": [
+      "權限：每個工具先檢查是不是管理員 (_admin)；new_tools.not_allowed 在 chat_service 也會先擋",
+      "密碼只存雜湊 (account.hash_password)，長度規則跟註冊一樣 (account.MIN_PASSWORD)"
+    ],
+    "internal": {
+      "_admin": "是不是管理員；不是丟 NotAllowed",
+      "_user": "帳號名或名字 → 使用者 (名字要剛好一個人)",
+      "_settings_lines": "現在的設定排成幾行"
+    }
+  },
+  "functions": [
+    {
+      "name": "reset_password",
+      "category": "password",
+      "writes": true,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Admin resets someone's password (password asked separately).",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "管理員幫任何人重設密碼：密碼從 _secret 拿 (不是 LLM 填的)，檢查長度後只存雜湊。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "create_account",
+      "category": "account",
+      "writes": true,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Admin creates a teacher, admin or student account.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "建立帳號：老師、管理員用 account.create_staff，學生用 account.register；密碼一樣從 _secret 拿。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "view_settings",
+      "category": "setting",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Admin views system settings.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "看系統設定 (現在只有：問 API 頁開放給誰)。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "admin_settings",
+      "category": "setting",
+      "writes": true,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Admin changes a system setting.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "改系統設定 api_qa_open (database.set_setting)。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "usage_report",
+      "category": "usage",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Admin views the usage log with filters.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "使用紀錄：可以篩帳號、日期、工具；列出次數、最常用的工具和人、最近 20 筆，附長條圖。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    }
+  ]
+}

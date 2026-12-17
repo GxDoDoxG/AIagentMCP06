@@ -265,12 +265,8 @@ FIELD_SPECS = {
     "mediate_conflict": [
         Field("parties", "衝突成員", "names"),
     ],
-    "upsert_member": [
-        Field("name", "成員姓名", "name", required=True),
-    ],
 }
-# assign_tasks / suggest_assignments 的負責人在 assignments 陣列裡，另外處理 (見 _check_assign)
-ASSIGN_TOOLS = ("assign_tasks", "suggest_assignments")
+# assign_tasks 的負責人在 assignments 陣列裡，另外處理 (見 _check_assign)
 
 
 @dataclass
@@ -425,7 +421,15 @@ def _check_datetime(f: Field, value, text, today, start_issue_free=True) -> list
 
 
 def load_known_names() -> set:
-    """assign_tasks / suggest_assignments 會依 project_state.json 的成員名單分工，那些名字也算有來源"""
+    """assign_tasks 會依 project_state.json 的成員名單分工，那些名字也算有來源"""
+    try:  # 改：名單透過 database 的 API 拿 (state_store.py)，不讀 project_state.json
+        import state_store
+        group = state_store.current_group()
+        return {m["name"] for m in state_store.state_of_group(group)["members"] if m.get("name")}
+    except ImportError:
+        pass
+    except ValueError:  # 例如還沒有小組，或有好幾個小組、不知道是哪一組：當作沒有名單
+        return set()
     try:
         state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
@@ -453,7 +457,7 @@ def check_args(tool: str, args: dict, user_input: str, today: date = None,
                skip: set = frozenset(), known_names=None) -> list:
     """只檢查，不修改；回傳 Issue 清單，空清單代表通過"""
     today = today or get_today()
-    if tool in ASSIGN_TOOLS:
+    if tool == "assign_tasks":
         names = load_known_names() if known_names is None else known_names
         return [i for i in _check_assign(args, user_input, names) if i.field not in skip]
 
@@ -472,6 +476,52 @@ def check_args(tool: str, args: dict, user_input: str, today: date = None,
             issues += _check_date(f, value, user_input, today)
         elif f.kind == "datetime":
             issues += _check_datetime(f, value, user_input, today)
+    flagged = {i.field.split("[")[0] for i in issues}
+    issues += _check_script(args, user_input, skip, flagged)
+    return issues
+
+
+# ===== 3b. 簡體字與亂碼 =====
+# 模型有時把繁體原話抄成簡體或亂碼 (例：簡報 → 简报、圖書館 → 图竖院)。
+# 繁體中文都能用 Big5 (cp950) 表示，简、报、图 這類簡體專用字不行，用這點判斷，不靠模型。
+TEXT_LABELS = {"title": "標題", "location": "地點", "outline": "會議大綱", "summary": "摘要",
+               "evidence": "原句", "note": "備註", "issue_summary": "問題摘要", "category": "類別",
+               "goal": "目標", "message": "訊息", "skills": "技能"}
+
+
+def _is_cjk(ch: str) -> bool:
+    return "\u3400" <= ch <= "\u9fff" or "\uf900" <= ch <= "\ufaff"
+
+
+def non_traditional_chars(text: str) -> list:
+    """回傳 text 裡無法用 Big5 表示的中文字 (簡體專用字或亂碼)，不重複"""
+    bad = []
+    for ch in str(text):
+        if _is_cjk(ch) and ch not in bad:
+            try:
+                ch.encode("cp950")
+            except UnicodeEncodeError:
+                bad.append(ch)
+    return bad
+
+
+def _check_script(args: dict, user_input: str, skip, already) -> list:
+    """參數裡的文字出現簡體字或亂碼時提醒；使用者自己打簡體字時不檢查"""
+    if non_traditional_chars(user_input):
+        return []
+    issues = []
+    for key, value in (args or {}).items():
+        if key in skip or key in already:
+            continue
+        values = value if isinstance(value, list) else [value]
+        texts = [v for v in values if isinstance(v, str)]
+        bad = [ch for t in texts for ch in non_traditional_chars(t)]
+        if not bad:
+            continue
+        shown = "、".join(texts)
+        issues.append(Issue(key, TEXT_LABELS.get(key, key), "non_traditional",
+                            f"「{shown}」含有簡體字或亂碼（{''.join(dict.fromkeys(bad))}），原話是繁體中文",
+                            suggestion=shown))
     return issues
 
 
@@ -523,10 +573,10 @@ def _prompt_text(issue: Issue) -> str:
     lines = [f"[檢查] {issue.label}：{issue.message}"]
     if issue.kind == "self":
         lines.append(f"       「{issue.item}」是誰？請輸入姓名")
+    elif issue.kind == "non_traditional":
+        lines.append("       請輸入正確的繁體中文內容，直接按 Enter 保留原樣")
     elif issue.suggestion:
         lines.append(f"       直接按 Enter 採用 {issue.suggestion}，或輸入正確的值")
-    elif issue.item is not None and issue.required:
-        lines.append("       請輸入正確姓名")
     elif issue.item is not None:
         lines.append("       請輸入正確姓名，直接按 Enter 會刪除這個名字")
     elif issue.required:
@@ -540,10 +590,7 @@ def _prompt_text(issue: Issue) -> str:
 def _answer_for(issue: Issue, spec_kind: str, args: dict, ask, today, show):
     """反覆詢問直到得到可用的答案；回傳 (ok, value)，ok=False 代表使用者取消"""
     while True:
-        try:
-            answer = ask(_prompt_text(issue)).strip()
-        except (EOFError, KeyboardInterrupt):
-            return False, None
+        answer = ask(_prompt_text(issue)).strip()
         if answer.lower() in CANCEL_WORDS:
             return False, None
         if not answer:
@@ -575,7 +622,7 @@ def _answer_for(issue: Issue, spec_kind: str, args: dict, ask, today, show):
 
 
 def _kind_of(tool: str, field_name: str) -> str:
-    if tool in ASSIGN_TOOLS:
+    if tool == "assign_tasks":
         return "name"
     base = field_name.split("[")[0]
     for f in FIELD_SPECS.get(tool, []):
@@ -593,7 +640,7 @@ def run_precheck(tool: str, args: dict, user_input: str, ask=input, show=print,
     """
     today = today or get_today()
     args = dict(args or {})
-    if tool in ASSIGN_TOOLS:
+    if tool == "assign_tasks":
         args["assignments"] = [dict(a) if isinstance(a, dict) else a
                                for a in args.get("assignments") or []]
     confirmed = set()
@@ -611,7 +658,7 @@ def run_precheck(tool: str, args: dict, user_input: str, ask=input, show=print,
             if not ok:
                 return None, found
             _set_value(args, issue, value)
-            if "[" in issue.field and tool not in ASSIGN_TOOLS:
+            if "[" in issue.field and tool != "assign_tasks":
                 # 名字清單改過後索引會變，改用「答案已確認」的方式：把答案加進原話
                 if value:
                     user_input = f"{user_input}\n{value}"

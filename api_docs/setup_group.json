@@ -1,0 +1,166 @@
+{
+  "module": "setup_group.py",
+  "llm": {
+    "description": "Command line tool to create a group with accounts, or demo data (--demo).",
+    "internal": {
+      "_ask_members": "Ask members one by one on the command line until Enter is pressed."
+    }
+  },
+  "zh": {
+    "description": "建立小組 (資料都存進 database 的 data/ 資料夾，不用 project_state.json)。\n小組一定要有至少一位指導教授；--demo 會建 demo01~03、老師 teacher01、管理員 admin01 (密碼 demo1234)。",
+    "details": [
+      "python setup_group.py：問小組名稱、組員 (第一個是組長) 的帳號名字密碼、技能、每週時數，最後可以加指導老師",
+      "python setup_group.py --demo：建示範資料，已經建過就不再建 (要重來就刪掉 data/)",
+      "老師帳號要先用 python account.py add-teacher 建"
+    ],
+    "internal": {
+      "_ask_members": "命令列一個一個問組員，直接按 Enter 結束"
+    }
+  },
+  "functions": [
+    {
+      "name": "create_group_with_members",
+      "category": "setup",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_name": {
+            "type": "string",
+            "description": "Group name"
+          },
+          "goal": {
+            "type": "string",
+            "description": "Group goal"
+          },
+          "members": {
+            "type": "array",
+            "description": "Members [{account, name, password, ...}], first is leader"
+          },
+          "faculty_accounts": {
+            "type": "array",
+            "description": "Teacher account names (at least one)"
+          }
+        },
+        "required": [
+          "group_name",
+          "goal",
+          "members"
+        ]
+      },
+      "llm": {
+        "description": "Create a group with members (first is leader) and at least one teacher.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "建一組：組員第一個是組長，帳號已經存在就直接用；一定要有至少一位指導老師。",
+        "params": {
+          "group_name": "小組名稱",
+          "goal": "小組目標",
+          "members": "組員 [{account, name, password, ...}]，第一個是組長",
+          "faculty_accounts": "指導老師的帳號 (至少一位)"
+        },
+        "returns": "{group_id, members}",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "add_tasks",
+      "category": "setup",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          },
+          "tasks": {
+            "type": "array",
+            "description": "Tasks"
+          }
+        },
+        "required": [
+          "group_id",
+          "tasks"
+        ]
+      },
+      "llm": {
+        "description": "Add tasks to a group (created by the leader).",
+        "returns": "array of item"
+      },
+      "zh": {
+        "description": "幫這組加任務，建立的人是組長。\n期限用「今天 + 幾天」算，示範資料才不會過期。",
+        "params": {
+          "group_id": "小組 ID",
+          "tasks": "[(編號, 名稱, 負責人名字或 None, 幾天後到期, 優先度)]"
+        },
+        "returns": "建好的事情 list",
+        "errors": [],
+        "steps": [
+          "組員名字對到 user_id",
+          "每個任務 create_assignment (kind=task、task_code、priority、due)，顏色用 account.level_for"
+        ],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "demo",
+      "category": "setup",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Create demo data: 3 students, a teacher, an admin, tasks.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "建示範資料：demo01~03、老師 teacher01、管理員 admin01 (密碼 demo1234)，加上任務 t1~t4。",
+        "params": {},
+        "returns": "{group_id, members}",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "main",
+      "category": "cli",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Command line: python setup_group.py [--demo].",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "指令：python setup_group.py (照提示建一組) 或 --demo (示範資料)。",
+        "params": {},
+        "returns": "無",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

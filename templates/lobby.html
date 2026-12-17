@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}登入{% endblock %}
+{% block content %}
+<div class="auth-wrap">
+  <div class="auth-card">
+    <div class="auth-title">
+      <span class="brand-mark" aria-hidden="true">G15</span>
+      <h1>專題小組協作助理</h1>
+      <p class="text-muted mb-0 small">Team Collaboration Assistant ・ MCP Multi-Agent Verification</p>
+    </div>
+    <form method="post" class="card card-body p-4" data-no-confirm>
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <label class="form-label" for="login-account">帳號名</label>
+      <input class="form-control mb-3" id="login-account" name="account" required autofocus>
+      <label class="form-label" for="login-password">密碼</label>
+      <input class="form-control mb-4" id="login-password" name="password" type="password" required>
+      <button class="btn btn-primary w-100">登入</button>
+    </form>
+    <p class="text-center mt-3 small"><a href="{{ url_for('auth.register') }}">還沒有帳號？註冊學生帳號</a></p>
+  </div>
+</div>
+{% endblock %}

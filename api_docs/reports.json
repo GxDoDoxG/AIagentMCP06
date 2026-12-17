@@ -1,0 +1,739 @@
+{
+  "module": "reports.py",
+  "llm": {
+    "description": "Submit task and meeting results, approve or reject, contribution percentages (web and MCP).",
+    "internal": {
+      "_now": "Current time YYYY-MM-DD HH:MM.",
+      "_name": "Display name of a user.",
+      "_approvers": "Who to notify for approval.",
+      "_check_member": "Group must exist and the user must belong.",
+      "_who": "Logged-in user or error.",
+      "_safe": "Wrap a handler so rule errors return an error envelope.",
+      "_waiting_meetings": "Meetings of the user waiting for a report.",
+      "_pick_meeting": "Match meetings by title and people.",
+      "_approval_list": "Shared body of pending_approvals and approve_pending."
+    }
+  },
+  "zh": {
+    "description": "交成果、批准、小組貢獻度 (網頁和 MCP 共用；progress_server 的三個工具也在這裡)。\n組長交的直接批准；組員交的送審，紅色教授批准、黃綠組長或教授；不能批准自己的。貢獻度：準時 1 分，遲交工作 0.5、會議成果 0.8，百分比加起來 100%。",
+    "details": [
+      "會議結束後 3 天內要回報 (meeting_fields)；工作的期限是 due",
+      "交成果的內容、連結都可以不填，只是紀錄和通知",
+      "pending_approvals：列出等你批准的；approve_pending：回傳同一份清單 (不快取)，chat_service 接著進批准模式一件一件問 y / n",
+      "submit_work：在聊天裡交自己負責的工作 (可以附說明、連結)，用的是 submit_task",
+      "team_status、get_contribution、pending_approvals 的結果存在 result_cache (CACHE_SOURCES 這些檔案沒變就直接用)"
+    ],
+    "internal": {
+      "_now": "現在時間",
+      "_name": "帳號名 (姓名)",
+      "_approvers": "要通知誰批准",
+      "_check_member": "小組存在、而且是這組的人 (或管理員)",
+      "_who": "登入的人；沒登入丟錯誤",
+      "_safe": "包住工具，規則錯誤回傳錯誤信封",
+      "_waiting_meetings": "這個人還沒回報的會議",
+      "_pick_meeting": "用標題和參加的人找會議",
+      "_approval_list": "pending_approvals 和 approve_pending 共用：找出等你批准的，排成文字"
+    }
+  },
+  "functions": [
+    {
+      "name": "meeting_fields",
+      "category": "report",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "end": {
+            "type": "string",
+            "description": "End time YYYY-MM-DD HH:MM"
+          }
+        },
+        "required": [
+          "end"
+        ]
+      },
+      "llm": {
+        "description": "Fields for a new meeting: report needed within 3 days.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "排會議要加的欄位：needs_report、結束後 3 天的 report_due。",
+        "params": {
+          "end": "結束時間 YYYY-MM-DD HH:MM"
+        },
+        "returns": "{needs_report, report_due}",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "submit_report",
+      "category": "report",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "actor": {
+            "type": "string",
+            "description": "User ID doing the action"
+          },
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          },
+          "title": {
+            "type": "string",
+            "description": "Title"
+          },
+          "outcome": {
+            "type": "string",
+            "description": "Result text (optional)"
+          },
+          "people": {
+            "type": "array",
+            "description": "User IDs"
+          },
+          "meeting_id": {
+            "type": "string",
+            "description": "Meeting assignment ID"
+          },
+          "link": {
+            "type": "string",
+            "description": "Link (optional)"
+          }
+        },
+        "required": [
+          "actor",
+          "group_id",
+          "title"
+        ]
+      },
+      "llm": {
+        "description": "Report a meeting result (leader auto-approved).",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "回報會議成果；沒給 meeting_id 就建一筆剛結束的會議。\n組長交的直接批准，其他人送審並通知。",
+        "params": {
+          "actor": "做這個動作的人 (user_id)",
+          "group_id": "小組 ID",
+          "title": "標題",
+          "outcome": "成果 (可以不填)",
+          "people": "參加的人 (user_id 清單)",
+          "meeting_id": "會議的事情 ID；沒給就建一筆剛結束的會議",
+          "link": "連結 (可以不填)"
+        },
+        "returns": "{report, meeting, on_time, approved, approvers}",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "submit_task",
+      "category": "report",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "actor": {
+            "type": "string",
+            "description": "User ID doing the action"
+          },
+          "task_id": {
+            "type": "string",
+            "description": "Task assignment ID"
+          },
+          "note": {
+            "type": "string",
+            "description": "Note (optional)"
+          },
+          "link": {
+            "type": "string",
+            "description": "Link (optional)"
+          }
+        },
+        "required": [
+          "actor",
+          "task_id"
+        ]
+      },
+      "llm": {
+        "description": "Submit a finished task (leader auto-approved).",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "交工作；過了 due 算遲交。組長交的直接批准，其他人送審並通知。",
+        "params": {
+          "actor": "做這個動作的人 (user_id)",
+          "task_id": "工作的事情 ID",
+          "note": "交的時候寫的內容 (可以不填)",
+          "link": "連結 (可以不填)"
+        },
+        "returns": "{task, on_time, approved, approvers}",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "review",
+      "category": "report",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "actor": {
+            "type": "string",
+            "description": "User ID doing the action"
+          },
+          "assignment_id": {
+            "type": "string",
+            "description": "Assignment ID"
+          },
+          "approve": {
+            "type": "boolean",
+            "description": "True approve, false reject"
+          },
+          "comment": {
+            "type": "string",
+            "description": "Reason (optional)"
+          }
+        },
+        "required": [
+          "actor",
+          "assignment_id",
+          "approve"
+        ]
+      },
+      "llm": {
+        "description": "Approve or reject a submitted item.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "批准或退回送審中的工作、會議成果；不能批准自己有參加的。",
+        "params": {
+          "actor": "做這個動作的人 (user_id)",
+          "assignment_id": "事情 ID",
+          "approve": "True 批准、False 退回",
+          "comment": "原因 (可以不填)"
+        },
+        "returns": "{item, score}",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "score_of",
+      "category": "report",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "item": {
+            "type": "object",
+            "description": "Assignment"
+          }
+        },
+        "required": [
+          "item"
+        ]
+      },
+      "llm": {
+        "description": "Score of one item: 1 on time, late 0.5 task or 0.8 report.",
+        "returns": "number"
+      },
+      "zh": {
+        "description": "一件事算幾分：批准才算；準時 1，遲交工作 0.5、會議成果 0.8。",
+        "params": {
+          "item": "一件事情"
+        },
+        "returns": "分數",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "contribution",
+      "category": "report",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          }
+        },
+        "required": [
+          "group_id"
+        ]
+      },
+      "llm": {
+        "description": "Score and counts per member.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "每個組員的分數、準時幾件、遲交幾件、送審中幾件、算進去的成果。",
+        "params": {
+          "group_id": "小組 ID"
+        },
+        "returns": "{user_id: {score, counted, late, pending, items}}",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "contribution_percent",
+      "category": "report",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          }
+        },
+        "required": [
+          "group_id"
+        ]
+      },
+      "llm": {
+        "description": "Percentage per member, summing to 100.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "每個人的百分比 (加起來 100%)；沒有分數時是 None 100%。",
+        "params": {
+          "group_id": "小組 ID"
+        },
+        "returns": "[{user_id, score, percent}]",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "meeting_records",
+      "category": "report",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Max items"
+          }
+        },
+        "required": [
+          "group_id"
+        ]
+      },
+      "llm": {
+        "description": "Recent meetings with report status.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "小組近期的會議和回報狀態。",
+        "params": {
+          "group_id": "小組 ID",
+          "limit": "最多幾筆"
+        },
+        "returns": "[{meeting, people, report, status}]",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "report_done",
+      "category": "tool",
+      "writes": true,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Report a meeting result.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "回報會議成果 (MCP)。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "review_report",
+      "category": "tool",
+      "writes": true,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Approve or reject a submitted item.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "批准或退回 (MCP)。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "team_numbers",
+      "category": "query",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          },
+          "now": {
+            "type": "string",
+            "description": "YYYY-MM-DD HH:MM"
+          }
+        },
+        "required": [
+          "group_id"
+        ]
+      },
+      "llm": {
+        "description": "Each member's tasks by status and on-time / late / overdue submissions.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "每個組員 (教授、管理員不算) 的分工和交件：work 是工作現在的狀態 (完成、送審中、進行中、卡住、還沒開始)；timing 是工作和會議成果，交了的看準不準時，沒交又過了期限的算過期還沒交。",
+        "params": {
+          "group_id": "小組 ID",
+          "now": "現在時間 (測試用，不給就是現在)"
+        },
+        "returns": "{user_id: {work: {done, pending, doing, blocked, todo}, timing: {ontime, late, overdue}}}",
+        "errors": [],
+        "steps": [
+          "工作 (task)：照狀態算進 work",
+          "工作、會議成果 交了 (送審中或批准)：on_time 是 False 算遲交，其他算準時",
+          "工作沒交、期限過了 → 過期還沒交",
+          "會議要回報、沒回報、回報期限過了 → 參加的人各算一件過期還沒交"
+        ],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "team_status",
+      "category": "tool",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Division of work and on-time / late submissions as charts (whole group or one member).",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "分工狀態和交件準時比例 (MCP)，一次給全部圖表：分工狀態 (堆疊長條)、交件準時比例 (甜甜圈)、每個人交件 (堆疊長條，只問一個人時不給)。\nmember 寫一個組員就只看他；不在這組 → 直接擋 (「不在這組」)；教授、管理員 → 擋 (他們沒有分工和交件紀錄)。小組是登入時選的，看不到別組。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)：member (可以不給)"
+        },
+        "returns": "信封，data 有 numbers 和 charts",
+        "errors": [],
+        "steps": [
+          "_check_member：要是這組的人 (或管理員)",
+          "team_numbers 算數字",
+          "member 有給：state_store.member_id 找人，不是組員就擋",
+          "做三張圖 (charts.stacked_bar、charts.donut)，display 每人一行文字"
+        ],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "get_contribution",
+      "category": "tool",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Show contribution percentages.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "列出貢獻度百分比 (MCP)。data 多一張長條圖 (charts.bar，每個人的 %)；全組都還沒有分數時不給圖。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "pending_approvals",
+      "category": "approval",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "List items waiting for the user's approval.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "列出等你批准的工作和會議成果 (account.pending_approvals)：誰交的、什麼時候、內容、連結、有沒有遲交。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [
+          "結果存在 result_cache"
+        ],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "approve_pending",
+      "category": "approval",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Start approval mode: go through pending items one by one.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "批准模式的清單：跟 pending_approvals 一樣但不快取；真正的批准是 chat_service.approval_mode 一件一件呼叫 review_report。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "submit_work",
+      "category": "task",
+      "writes": true,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Hand in one of the user's own tasks with an optional note or link.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "交工作：找自己負責、還沒交的工作 (編號或標題)，呼叫 submit_task；組長交的直接批准，其他人送審並通知可以批准的人。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "信封",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "approval_item",
+      "category": "approval",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "object",
+            "description": "Assignment"
+          }
+        },
+        "required": [
+          "a"
+        ]
+      },
+      "llm": {
+        "description": "One pending item as display fields.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "一件等批准的事整理成聊天要顯示的欄位 (標題、種類、交的人、時間、準時、內容、連結)",
+        "params": {
+          "a": "事情 (database 的格式)"
+        },
+        "returns": "dict",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "approval_lines",
+      "category": "approval",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "item": {
+            "type": "object",
+            "description": "approval_item result"
+          }
+        },
+        "required": [
+          "item"
+        ]
+      },
+      "llm": {
+        "description": "Display lines of one pending item.",
+        "returns": "list"
+      },
+      "zh": {
+        "description": "一件等批准的事排成幾行",
+        "params": {
+          "item": "approval_item 的結果"
+        },
+        "returns": "list[str]",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}建立小組{% endblock %}
+{% block content %}
+<div class="row justify-content-center">
+  <div class="col-lg-6">
+    <h2 class="mb-3">建立小組</h2>
+    <form method="post" class="card card-body" data-confirm="確定要建立這個小組嗎？">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <label class="form-label">小組名稱</label>
+      <input class="form-control mb-3" name="name" required>
+      <label class="form-label">小組目標</label>
+      <textarea class="form-control mb-3" name="goal" rows="2"></textarea>
+      {% if is_admin %}
+      <label class="form-label">組長的帳號名 (管理員建立時要指定)</label>
+      <input class="form-control mb-3" name="leader_account" required>
+      {% else %}
+      <p class="text-muted small">你就是組長 ({{ name(session.user_id) }})；之後組長或教授可以換組長。</p>
+      {% endif %}
+      <label class="form-label">組員的帳號名 (一行一個，對方要先註冊)</label>
+      <textarea class="form-control mb-3" name="members" rows="4" placeholder="xiaohua02&#10;xiaomei03"></textarea>
+      <label class="form-label">指導教授 (至少選一位，可以複選)</label>
+      <select class="form-select mb-3" name="faculty" multiple required size="{{ [teachers|length, 5]|min if teachers else 2 }}">
+        {% for t in teachers %}<option value="{{ t.id }}">{{ t.account }} ({{ t.name }})</option>{% endfor %}
+      </select>
+      {% if not teachers %}<div class="alert alert-warning">還沒有老師帳號，請管理員先建立。</div>{% endif %}
+      <button class="btn btn-primary">建立</button>
+    </form>
+  </div>
+</div>
+{% endblock %}

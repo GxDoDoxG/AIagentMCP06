@@ -1,0 +1,133 @@
+{
+  "module": "assign_client.py",
+  "llm": {
+    "description": "Standalone client for the assign server only."
+  },
+  "zh": {
+    "description": "只連 assign server 的單獨 client (分開測試用)。",
+    "details": []
+  },
+  "functions": [
+    {
+      "name": "today_info",
+      "category": "time",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Today's date text.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "今天的日期文字。",
+        "params": {},
+        "returns": "日期文字",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "system_prompt",
+      "category": "prompt",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "System prompt for assignment.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "分派用的系統提示。",
+        "params": {},
+        "returns": "提示文字",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "handle_input",
+      "category": "client",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "session": {
+            "type": "object",
+            "description": "MCP client session"
+          },
+          "tools": {
+            "type": "array",
+            "description": "Tools for the LLM"
+          },
+          "user_input": {
+            "type": "string",
+            "description": "What the user typed"
+          }
+        },
+        "required": [
+          "session",
+          "tools",
+          "user_input"
+        ]
+      },
+      "llm": {
+        "description": "Handle one input with the assign tools.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "用分派工具處理一句話。",
+        "params": {
+          "session": "連到 server 的 MCP ClientSession",
+          "tools": "給 LLM 選的工具清單",
+          "user_input": "使用者這次輸入的原話"
+        },
+        "returns": "沒有回傳值",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "main",
+      "category": "client",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Interactive loop: read user input and handle it.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "命令列互動：一直讀使用者輸入，交給 handle_input，輸入 exit 結束。",
+        "params": {},
+        "returns": "沒有回傳值",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

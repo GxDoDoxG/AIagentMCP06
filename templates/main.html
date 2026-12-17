@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+{% set section = 'calendar' %}{% set subtab = 'calendar' %}
+{% block title %}日曆{% endblock %}
+{% block head %}
+<script src="https://cdn.jsdelivr.net/npm/fullcalendar@6.1.15/index.global.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@fullcalendar/core@6.1.15/locales/zh-tw.global.min.js"></script>
+{% endblock %}
+{% block content %}
+{% if choose %}
+<div class="card card-body mb-3 choose-group">
+  <h5>選要進入的小組</h5>
+  {% if is_admin %}
+  <form class="d-flex gap-2 mb-2" method="get">
+    <input class="form-control form-control-sm w-auto" name="q" value="{{ search }}" placeholder="用組名查">
+    <button class="btn btn-sm btn-outline-secondary">查</button>
+  </form>
+  {% endif %}
+  <div class="d-flex flex-wrap gap-2">
+    {% for g in groups %}
+    <form method="post" action="{{ url_for('auth.select_group') }}" data-no-confirm>
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <input type="hidden" name="group_id" value="{{ g.id }}">
+      <button class="btn btn-outline-primary">{{ g.name }}</button>
+    </form>
+    {% endfor %}
+  </div>
+</div>
+{% elif not current_group and session.role == 'student' %}
+<div class="alert alert-info">你還沒有小組：<a href="{{ url_for('group.new_group') }}">建立小組</a>，或請組長用你的帳號名 ({{ me_account }}) 把你加進去。</div>
+{% endif %}
+
+<div class="row g-3">
+  <div class="col-lg-9">
+    <ul class="nav nav-tabs mb-2">
+      <li class="nav-item"><a class="nav-link {{ 'active' if view == 'me' }}" href="{{ url_for('assignment.main', view='me') }}">我的</a></li>
+      {% if current_group %}
+      <li class="nav-item"><a class="nav-link {{ 'active' if view == 'group' }}" href="{{ url_for('assignment.main', view='group') }}">小組</a></li>
+      <li class="nav-item"><a class="nav-link {{ 'active' if view == 'person' }}" href="{{ url_for('assignment.main', view='person') }}">查別人</a></li>
+      {% endif %}
+      <li class="ms-auto d-flex gap-2 align-items-center pb-1">
+        {% if current_group %}
+        <a class="btn btn-sm btn-outline-primary text-nowrap" href="{{ url_for('mcp.chat') }}">交給 AI 助理</a>
+        {% else %}
+        <span class="btn btn-sm btn-outline-secondary disabled" title="先選小組才能使用 AI 助理">AI 助理 (先選小組)</span>
+        {% endif %}
+        <a class="btn btn-sm btn-primary text-nowrap" href="{{ url_for('assignment.new') }}">新增事情</a>
+      </li>
+    </ul>
+
+    {% if view == 'group' %}
+    <div class="people-picker mb-2">
+      <span class="me-2 text-muted small">要看誰 (取消勾選就不算)：</span>
+      {% for p in people %}
+      <label class="me-3 person-chip" data-index="{{ loop.index0 }}">
+        <input type="checkbox" class="form-check-input person-box" value="{{ p.account }}" checked>
+        <span class="swatch"></span>{{ p.label }}{% if p.role == 'faculty' %} [教授]{% elif p.role == 'leader' %} [組長]{% endif %}
+      </label>
+      {% endfor %}
+    </div>
+    {% elif view == 'person' %}
+    <div class="mb-2 d-flex gap-2 align-items-center">
+      <span class="text-muted small">看誰的日曆：</span>
+      <select class="form-select form-select-sm w-auto" id="person-select">
+        {% for p in people %}<option value="{{ p.account }}">{{ p.label }}</option>{% endfor %}
+      </select>
+      <span class="text-muted small">(別人的私事只會顯示「沒空」)</span>
+    </div>
+    {% endif %}
+
+    <div class="legend mb-2" aria-label="顏色說明">
+      <span><span class="dot lv-red"></span>教授的事 (僅教授可改)</span>
+      <span><span class="dot lv-yellow"></span>組長排的</span>
+      <span><span class="dot lv-green"></span>組員排的</span>
+      <span><span class="dot lv-personal"></span>個人的事</span>
+    </div>
+    <div id="calendar" data-view="{{ view }}" data-events-url="{{ url_for('assignment.api_events') }}"
+         data-free-url="{{ url_for('assignment.api_free') }}" data-day-url="{{ url_for('assignment.day', date='DATE') }}"></div>
+  </div>
+
+  <div class="col-lg-3">
+    {% if view == 'group' %}
+    <div class="card mb-3">
+      <div class="card-header">勾選的人都有空 (這個畫面的範圍)</div>
+      <ul class="list-group list-group-flush small" id="free-list"><li class="list-group-item text-muted">載入中…</li></ul>
+    </div>
+    {% endif %}
+    <div class="card">
+      <div class="card-header">近期的事</div>
+      <ul class="list-group list-group-flush small">
+        {% for x in upcoming %}
+        <li class="list-group-item">
+          <span class="dot lv-{{ x.level or ('busy' if x.busy else 'personal') }}"></span>
+          <a href="{{ url_for('assignment.day', date=x.when[:10]) }}">{{ x.when }}</a><br>
+          {{ x.title }}{% if x.type == 'due' %} (期限){% endif %}
+        </li>
+        {% else %}
+        <li class="list-group-item text-muted">接下來沒有事</li>
+        {% endfor %}
+      </ul>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/calendar.js') }}"></script>{% endblock %}

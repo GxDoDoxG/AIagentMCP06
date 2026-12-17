@@ -1,0 +1,1177 @@
+{
+  "module": "api_qa_server.py",
+  "llm": {
+    "description": "MCP server for the API docs: list files and APIs, get docs, find who calls whom, keyword search.",
+    "internal": {
+      "_source_files": "Which doc files to read: api.json plus api_docs/*.json, skipping names that start with _.",
+      "_modules_in": "Accept a file that is either one module or {\"modules\": [...]}.",
+      "_has_cjk": "True if the value contains Chinese characters.",
+      "_field_texts": "Collect the text fields of one API that keyword search compares against.",
+      "_parse": "Read a .py file and parse it with ast; cached until the file changes.",
+      "_find_def": "Find a function, class or Class.method node in the parsed tree.",
+      "_calls": "List the functions of the same file that a function calls, in code order, with descriptions."
+    }
+  },
+  "zh": {
+    "description": "專案 API 說明的 MCP server：讀 api.json 和 api_docs/ 裡的說明檔，提供 5 個工具給 client 查詢。\n說明檔裡每個 API 都有兩份說明：英文簡短的給 LLM 選 API、寫總結用；中文詳細的只印給人看。另外會直接讀 .py 的程式碼，找出每個 API 在第幾行、裡面又呼叫了哪些 API，讓 LLM 能總結 API 之間誰呼叫誰。",
+    "details": [
+      "5 個 MCP 工具：list_modules (有哪些 .py)、list_apis (某個 .py 的 API)、get_api (完整說明)、get_source (第幾行、呼叫了哪些函式)、search_api (關鍵字搜尋)；client 送 tools/list 就拿得到",
+      "get_source 用 ast (Python 內建的程式碼解析) 找到函式，回傳在第幾行、裡面呼叫了哪些函式 (calls)，要的話再附原本的程式碼 (original，給人看)",
+      "zh.description 第一行是摘要 (列清單、搜尋結果只顯示這行)，第二行以後是詳細說明",
+      ".py 要放在 server 同一個資料夾 (或環境變數 API_QA_SRC_DIR)；說明裡寫了 path 就照 path 找",
+      "說明檔每個 API 分成 llm (英文、簡短，送給 LLM) 和 zh (中文、詳細，只給人看)",
+      "加說明的兩種方式：加在 api.json 的 modules，或一個 .py 一個 json 丟進 api_docs/ (底線開頭的檔案不讀，例如 _template.json)",
+      "讀檔有快取：每個檔案的修改時間和大小都沒變，就用上次讀的；加檔案、改檔案不用重開 server",
+      "回傳格式和組員的 server 一樣是「信封」(agent、tool、status、display、data、warnings、meta)，放在 content[0].text",
+      "關鍵字搜尋：英文拆單字、中文每兩個字一組，再用 SYNONYMS 中英對照 (例如 組長 → leader)，依欄位權重算分 (FIELD_WEIGHTS)",
+      "內部小工具：_source_files 決定讀哪些檔案、_modules_in 讓一個檔案可以是一個 module 或 {modules: [...]}、_has_cjk 檢查有沒有中文、_field_texts 整理搜尋要比對的欄位、_parse 解析 .py、_find_def 找函式、_calls 找裡面呼叫了哪些函式",
+      "執行方式：python api_qa_server.py (當 MCP server)、--check (檢查格式)、後面加關鍵字 (終端機直接查，最相關的那個印出中文詳細說明)"
+    ],
+    "internal": {
+      "_source_files": "決定要讀哪些說明檔：api.json 加上 api_docs/*.json，底線開頭的不讀",
+      "_modules_in": "一個說明檔可以直接是一個 module，也可以是 {modules: [...]}",
+      "_has_cjk": "檢查有沒有中文字",
+      "_field_texts": "整理一個 API 要給關鍵字搜尋比對的欄位",
+      "_parse": "讀 .py 並用 ast 解析成樹；檔案沒變就用上次解析的",
+      "_find_def": "在樹裡找函式、類別或 類別.方法",
+      "_calls": "列出函式裡呼叫了同一個檔案的哪些函式 (照程式碼順序)，附上說明"
+    }
+  },
+  "functions": [
+    {
+      "name": "load_modules",
+      "category": "load",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Main doc file, default api.json"
+          },
+          "docs_dir": {
+            "type": "string",
+            "description": "Folder with extra doc files, default api_docs"
+          }
+        },
+        "required": []
+      },
+      "llm": {
+        "description": "Load all API doc files.",
+        "returns": "(modules, warnings)"
+      },
+      "zh": {
+        "description": "讀 api.json 和 api_docs/ 裡的說明檔，回傳所有 .py 的說明；檔案沒變就用上次讀的\n其他工具都靠它拿資料。它會記住每個說明檔的修改時間和大小，都沒變就直接用上次讀好的結果；加了新的說明檔或改了 api.json，下次查詢會自動重新讀，不用重開 server。",
+        "params": {
+          "path": "主說明檔，不給就是 api.json；只給這個時只讀這個檔案 (測試用)",
+          "docs_dir": "放額外說明檔的資料夾，不給就是 api_docs/"
+        },
+        "returns": "(modules, 提醒)：modules 是每個 .py 的說明 list；提醒是讀不了、被略過的檔案或項目",
+        "errors": [],
+        "steps": [
+          "_source_files 決定要讀哪些檔案 (api.json 加上 api_docs/*.json，底線開頭的不讀)",
+          "記下每個檔案的路徑、修改時間、大小；跟上次完全一樣就直接回傳上次的結果",
+          "每個檔案用 _modules_in 拿出裡面的 module (可以直接是一個 module，或 {modules: [...]})",
+          "JSON 壞掉、缺 module 或 functions 的項目略過，寫進提醒，不影響其他檔案",
+          "每個 module 和 function 補上空的 llm、zh，並記下來自哪個檔案 (_file)",
+          "存進 _cache，回傳"
+        ],
+        "notes": [
+          "其他工具都是先呼叫它拿資料"
+        ],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "find_module",
+      "category": "load",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "modules": {
+            "type": "array",
+            "description": "Loaded modules"
+          },
+          "name": {
+            "type": "string",
+            "description": "File name, e.g. database.py"
+          }
+        },
+        "required": [
+          "modules",
+          "name"
+        ]
+      },
+      "llm": {
+        "description": "Find a module by file name.",
+        "returns": "module or null"
+      },
+      "zh": {
+        "description": "用檔名找 .py 的說明；大小寫、有沒有寫 .py 都可以\nLLM 或使用者打檔名時，大小寫、有沒有 .py 不一定，例如 Database、database.py 都要找到同一個。",
+        "params": {
+          "modules": "load_modules 讀到的 modules",
+          "name": "檔名，例如 database.py"
+        },
+        "returns": "那個 module，找不到回傳 None",
+        "errors": [],
+        "steps": [
+          "檔名轉小寫、去掉 .py",
+          "跟每個 module 的檔名 (同樣處理後) 比對，回傳第一個相同的"
+        ],
+        "notes": [],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "check_file",
+      "category": "check",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Main doc file, default api.json"
+          },
+          "docs_dir": {
+            "type": "string",
+            "description": "Folder with extra doc files, default api_docs"
+          }
+        },
+        "required": []
+      },
+      "llm": {
+        "description": "Check the doc files for format errors.",
+        "returns": "list of problems"
+      },
+      "zh": {
+        "description": "檢查說明檔的格式，回傳問題清單 (空的代表沒問題)\n加新的說明檔之後跑 python api_qa_server.py --check 用的。會抓出常見錯誤：缺欄位、名稱重複、同一個 .py 出現在兩個說明檔、中文的參數跟 inputSchema 對不上，還有給 LLM 的部分不小心寫了中文。",
+        "params": {
+          "path": "主說明檔，不給就是 api.json；只給這個時只讀這個檔案 (測試用)",
+          "docs_dir": "放額外說明檔的資料夾，不給就是 api_docs/"
+        },
+        "returns": "問題的 list，每個是一句中文",
+        "errors": [],
+        "steps": [
+          "用 load_modules 讀檔，讀不了的提醒也算問題",
+          "同一個 .py 出現兩次 → 列出是哪兩個檔案",
+          "每個 .py 要有 llm.description (英文) 和 zh.description (中文)",
+          "每個 API 要有 llm.description、zh.description、zh.params、zh.returns",
+          "llm 和 inputSchema 不能有中文 (用 _has_cjk 檢查)",
+          "zh.params 的參數名稱要跟 inputSchema 的一樣",
+          "同一個 .py 裡 API 名稱不能重複"
+        ],
+        "notes": [
+          "python api_qa_server.py --check 就是呼叫這個"
+        ],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "terms",
+      "category": "search",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Text to split"
+          },
+          "expand": {
+            "type": "boolean",
+            "description": "Also add synonyms (used for the user's query)"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "llm": {
+        "description": "Split text into search terms.",
+        "returns": "set of terms"
+      },
+      "zh": {
+        "description": "把一句話拆成關鍵詞，搜尋用\n中文沒有空格，不能像英文一樣用空白切成單字，所以每兩個字切一組；使用者的問題還會用 SYNONYMS 加上英文對照，所以打「換組長」也找得到名稱是 change_leader 的 API。",
+        "params": {
+          "text": "要拆的文字",
+          "expand": "要不要加上 SYNONYMS 對應的詞 (只用在使用者的查詢)"
+        },
+        "returns": "關鍵詞的 set",
+        "errors": [],
+        "steps": [
+          "全部轉小寫",
+          "英文：抓出 2 個字母以上的單字 (create_user → create、user)",
+          "中文沒有空格：每兩個字一組 (換組長 → 換組、組長)；只有一個字就留那個字",
+          "expand=True 時，原話裡有 SYNONYMS 的詞，就加上對應的詞 (例如 組長 → leader、刪掉 → delete)",
+          "拿掉 STOP 裡跟 API 無關的問句詞 (怎麼、哪些、可以…)"
+        ],
+        "notes": [],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "score_api",
+      "category": "search",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "fn": {
+            "type": "object",
+            "description": "One API entry"
+          },
+          "query": {
+            "type": "string",
+            "description": "Original query"
+          },
+          "query_terms": {
+            "type": "array",
+            "description": "Terms from terms()"
+          }
+        },
+        "required": [
+          "fn",
+          "query",
+          "query_terms"
+        ]
+      },
+      "llm": {
+        "description": "Score how well an API matches a query.",
+        "returns": "(score, matched terms)"
+      },
+      "zh": {
+        "description": "算一個 API 跟查詢有多相關\n關鍵詞出現在越重要的欄位分數越高：API 名稱最重要 (5 分)，中文說明次之 (3 分)。每個關鍵詞只取最高的那一個欄位，避免同一個詞在很多欄位出現就灌分。",
+        "params": {
+          "fn": "一個 API 的說明",
+          "query": "原本的查詢",
+          "query_terms": "terms() 拆出來的關鍵詞"
+        },
+        "returns": "(分數, 對到的關鍵詞)",
+        "errors": [],
+        "steps": [
+          "_field_texts 拿出要比對的欄位：名稱、中英文說明、分類、參數、回傳、步驟、注意、錯誤",
+          "每個關鍵詞找它出現在哪些欄位，取最高的權重 (名稱 5、中文說明 3、英文說明和分類 2、其他 1)",
+          "全部加總",
+          "查詢裡直接打了 API 名稱，再加 10 分"
+        ],
+        "notes": [],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "source_path",
+      "category": "source",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "module": {
+            "type": "object",
+            "description": "The module entry"
+          }
+        },
+        "required": [
+          "module"
+        ]
+      },
+      "llm": {
+        "description": "Get the path of a module's .py file.",
+        "returns": "Path"
+      },
+      "zh": {
+        "description": "找出這個 .py 的程式碼放在哪\n預設 .py 和 server 放在同一個資料夾；組員的 .py 放在別的地方時，在說明檔寫 path 就找得到。",
+        "params": {
+          "module": "一個 .py 的說明"
+        },
+        "returns": "檔案路徑 (Path)",
+        "errors": [],
+        "steps": [
+          "說明裡有 path 就用 SRC_DIR/path",
+          "沒有就用 SRC_DIR/檔名 (SRC_DIR 預設是 server 所在的資料夾，可以用環境變數 API_QA_SRC_DIR 改)"
+        ],
+        "notes": [
+          "組員的 .py 放在別的資料夾時，在說明檔寫 path 就找得到"
+        ],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "signature",
+      "category": "display",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "fn": {
+            "type": "object",
+            "description": "One API entry"
+          }
+        },
+        "required": [
+          "fn"
+        ]
+      },
+      "llm": {
+        "description": "Build an API's call signature.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "產生函式呼叫的樣子，例如 add_member(group_id, user_id)\n畫面和 LLM 看到的呼叫樣子都用它產生；可以不給的參數後面加 =…，一看就知道哪些必填。",
+        "params": {
+          "fn": "一個 API 的說明"
+        },
+        "returns": "字串；可以不給的參數後面加 =…",
+        "errors": [],
+        "steps": [
+          "從 inputSchema 拿參數名稱和必填清單",
+          "不是必填的參數加上 =…",
+          "組成 名稱(參數, 參數…)"
+        ],
+        "notes": [],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "first_line",
+      "category": "display",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Chinese description"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "llm": {
+        "description": "Get the first line of a description.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "拿中文說明的第一行 (摘要)\n中文說明第一行是摘要、後面是詳細說明；搜尋結果和 API 清單只需要摘要，選到之後才印全部。",
+        "params": {
+          "text": "中文說明"
+        },
+        "returns": "第一行的文字；沒有說明就回傳空字串",
+        "errors": [],
+        "steps": [
+          "轉成字串、去掉前後空白",
+          "用 split(\"\\n\", 1) 切一次，拿第一段"
+        ],
+        "notes": [
+          "列清單、搜尋結果只顯示摘要；選到 API 時才印出整份詳細說明"
+        ],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "brief",
+      "category": "display",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "module": {
+            "type": "object",
+            "description": "The module entry"
+          },
+          "fn": {
+            "type": "object",
+            "description": "One API entry"
+          }
+        },
+        "required": [
+          "module",
+          "fn"
+        ]
+      },
+      "llm": {
+        "description": "Make a one-line summary of an API.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "一個 API 的一句話摘要\n第 2 步要把一個 .py 的所有 API 給 LLM 選，每個只給一句英文，才不會超過 token；中文摘要是給人看清單用的。",
+        "params": {
+          "module": "這個 API 所在的 .py 說明",
+          "fn": "一個 API 的說明"
+        },
+        "returns": "{module, name, category, description (英文), description_zh (中文摘要，用 first_line 拿第一行)}",
+        "errors": [],
+        "steps": [],
+        "notes": [
+          "client 送給 LLM 時只用 description (英文)，description_zh 只顯示給人看"
+        ],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "list_modules",
+      "category": "tool",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Main doc file, default api.json"
+          },
+          "docs_dir": {
+            "type": "string",
+            "description": "Folder with extra doc files, default api_docs"
+          }
+        },
+        "required": []
+      },
+      "llm": {
+        "description": "MCP tool: list the documented files.",
+        "returns": "{modules, doc_chars, warnings}"
+      },
+      "zh": {
+        "description": "工具：列出有哪些 .py，每個附上一句英文 (給 LLM) 和中文說明 (給人)\nclient 第 1 步用它：每個 .py 只給一句英文說明，LLM 看完就能決定要用哪些 .py，不用一次讀完全部 API。",
+        "params": {
+          "path": "主說明檔，不給就是 api.json；只給這個時只讀這個檔案 (測試用)",
+          "docs_dir": "放額外說明檔的資料夾，不給就是 api_docs/"
+        },
+        "returns": "{status, modules: [{module, file, description, description_zh, count, categories}], doc_chars, warnings}",
+        "errors": [],
+        "steps": [
+          "load_modules 讀檔",
+          "每個 .py 回傳：檔名、來自哪個說明檔、英文一句話、中文說明、有幾個 API、有哪些分類",
+          "doc_chars：整份說明有幾個字，client 用來比較分步驟問省了多少"
+        ],
+        "notes": [
+          "client 第 1 步用這個；送給 LLM 的只有英文那一句"
+        ],
+        "expose_reason": "MCP 工具，client 會呼叫"
+      }
+    },
+    {
+      "name": "list_apis",
+      "category": "tool",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "module": {
+            "type": "string",
+            "description": "Source file, e.g. database.py"
+          },
+          "category": {
+            "type": "string",
+            "description": "Only this category"
+          },
+          "llm_only": {
+            "type": "boolean",
+            "description": "Only APIs suggested for LLM use"
+          },
+          "path": {
+            "type": "string",
+            "description": "Main doc file, default api.json"
+          }
+        },
+        "required": []
+      },
+      "llm": {
+        "description": "MCP tool: list the APIs in one file.",
+        "returns": "{status, apis, warnings}"
+      },
+      "zh": {
+        "description": "工具：列出某個 .py 的 API，每個一句英文、一句中文\nclient 第 2 步用它：只列一個 .py 的 API、每個一句英文，所以就算專案有很多 .py，每次送給 LLM 的也只有一個檔案的量。",
+        "params": {
+          "module": "只列這個 .py 的 API；不給就列全部",
+          "category": "只列這個分類",
+          "llm_only": "只列建議給 LLM 用的",
+          "path": "主說明檔，不給就是 api.json；只給這個時只讀這個檔案 (測試用)"
+        },
+        "returns": "{status, apis: [{module, name, category, description, description_zh}], warnings}",
+        "errors": [
+          {
+            "status": "error",
+            "when": "找不到這個 .py"
+          }
+        ],
+        "steps": [
+          "load_modules 讀檔",
+          "有給 module 就用 find_module 找；找不到回傳 error",
+          "依 category、llm_only 過濾",
+          "每個 API 用 brief 整理成一句話"
+        ],
+        "notes": [
+          "client 第 2 步用這個，每個 .py 各呼叫一次"
+        ],
+        "expose_reason": "MCP 工具，client 會呼叫"
+      }
+    },
+    {
+      "name": "get_api",
+      "category": "tool",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "names": {
+            "type": "array",
+            "description": "API names"
+          },
+          "module": {
+            "type": "string",
+            "description": "Only this source file"
+          },
+          "path": {
+            "type": "string",
+            "description": "Main doc file, default api.json"
+          }
+        },
+        "required": [
+          "names"
+        ]
+      },
+      "llm": {
+        "description": "MCP tool: get the full docs of APIs.",
+        "returns": "{status, apis, missing, warnings}"
+      },
+      "zh": {
+        "description": "工具：拿一個或好幾個 API 的完整說明 (英文和中文兩份都有)\nclient 第 3 步用它：回傳的資料裡英文 (llm) 和中文 (zh) 兩份都有，client 把英文簡短版交給 LLM、中文詳細版印給人看。",
+        "params": {
+          "names": "API 名稱，可以是一個字串或 list",
+          "module": "只找這個 .py 的",
+          "path": "主說明檔，不給就是 api.json；只給這個時只讀這個檔案 (測試用)"
+        },
+        "returns": "{status, apis: [每個 API 的全部欄位 + module + signature], missing: [找不到的名稱], warnings}",
+        "errors": [
+          {
+            "status": "error",
+            "when": "一個都找不到"
+          }
+        ],
+        "steps": [
+          "names 是字串就包成 list",
+          "有給 module 就只看那個 .py",
+          "同名的 API 在不同 .py 都有的話，全部回傳",
+          "每個加上 module 和 signature",
+          "找不到的名稱列在 missing"
+        ],
+        "notes": [
+          "client 第 3 步用這個"
+        ],
+        "expose_reason": "MCP 工具，client 會呼叫"
+      }
+    },
+    {
+      "name": "get_source",
+      "category": "tool",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "names": {
+            "type": "array",
+            "description": "API names"
+          },
+          "module": {
+            "type": "string",
+            "description": "Only this source file"
+          },
+          "include_code": {
+            "type": "boolean",
+            "description": "Include the original code (default true)"
+          },
+          "path": {
+            "type": "string",
+            "description": "Main doc file, default api.json"
+          }
+        },
+        "required": [
+          "names"
+        ]
+      },
+      "llm": {
+        "description": "MCP tool: find where APIs are and what they call.",
+        "returns": "{status, sources, missing, warnings}"
+      },
+      "zh": {
+        "description": "工具：直接讀 .py，找出 API 在第幾行、裡面又呼叫了哪些函式\n說明檔是人寫的，可能漏寫「這個 API 會呼叫哪個 API」；直接讀程式碼就不會漏。用 Python 內建的 ast 把 .py 解析成樹，找到那個函式，再找出裡面所有的函式呼叫；連呼叫別的 .py 的 API 也找得到 (會看 import 了哪些模組)，所以 LLM 能總結檔案之間誰呼叫誰。",
+        "params": {
+          "names": "API 名稱，可以是一個字串或 list",
+          "module": "只找這個 .py 的",
+          "include_code": "要不要附原本的程式碼；False 只回傳行號和用到的函式",
+          "path": "主說明檔，不給就是 api.json；只給這個時只讀這個檔案 (測試用)"
+        },
+        "returns": "{status, sources: [{module, name, file, lines: [開始行, 結束行], calls: [{name, kind (api / internal), description, description_zh}], original (include_code 時才有，給人看)}], missing: [{name, reason}], warnings}",
+        "errors": [
+          {
+            "status": "error",
+            "when": "一個都拿不到 (說明裡沒有、找不到 .py、.py 裡找不到函式)"
+          }
+        ],
+        "steps": [
+          "names 是字串就包成 list；有給 module 就只看那個 .py",
+          "每個名稱找出是哪個 .py 的 API，用 source_path 找到檔案",
+          "_parse 讀檔並用 ast 解析 (檔案沒變就用上次的)",
+          "_find_def 找到函式 (類別.方法 也可以)，算出第幾行到第幾行 (有裝飾器的從裝飾器那行開始)",
+          "_calls 列出裡面呼叫了哪些函式：同一個 .py 有說明的是 api；呼叫別的 .py 的 API (例如 account.py 裡的 database.add_member) 也是 api；同檔案其他的是 internal；都附上英文和中文說明",
+          "include_code 時加上 original (原本那幾行，給人看)",
+          "拿不到的放進 missing，附上原因"
+        ],
+        "notes": [
+          "client 第 3 步用這個 (include_code=False)，把「呼叫了哪些 API」交給 LLM 總結誰呼叫誰；程式碼本身不送給 LLM"
+        ],
+        "expose_reason": "MCP 工具，client 會呼叫"
+      }
+    },
+    {
+      "name": "search_api",
+      "category": "tool",
+      "writes": false,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "What to look for, e.g. change leader"
+          },
+          "module": {
+            "type": "string",
+            "description": "Only this source file"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Max results, 1-20, default 5"
+          },
+          "path": {
+            "type": "string",
+            "description": "Main doc file, default api.json"
+          }
+        },
+        "required": [
+          "query"
+        ]
+      },
+      "llm": {
+        "description": "MCP tool: keyword search over the docs.",
+        "returns": "{status, matches, total_found, warnings}"
+      },
+      "zh": {
+        "description": "工具：用關鍵字搜尋所有說明，依相關度排序，不用 LLM\n不用 LLM、不花錢，也是 LLM 選不到時的備案。中英文都可以查，用 terms 拆關鍵詞、score_api 算分數。",
+        "params": {
+          "query": "要找什麼，中英文都可以，例如「換組長」",
+          "module": "只在這個 .py 裡找",
+          "limit": "最多回傳幾個 (1~20，預設 5)",
+          "path": "主說明檔，不給就是 api.json；只給這個時只讀這個檔案 (測試用)"
+        },
+        "returns": "{status, matches: [{module, name, signature, description, description_zh, score, matched_terms}], total_found, warnings}",
+        "errors": [
+          {
+            "status": "needs_clarification",
+            "when": "只打了問句詞，拆不出關鍵字"
+          }
+        ],
+        "steps": [
+          "terms(query, expand=True) 拆成關鍵詞 (加上中英對照)",
+          "拆不出關鍵詞 → needs_clarification",
+          "每個 API 用 score_api 算分，分數大於 0 的留下",
+          "依分數由高到低排序 (同分依名稱)，取前 limit 個"
+        ],
+        "notes": [
+          "client 的備案：LLM 沒選到檔案或 API 時用它"
+        ],
+        "expose_reason": "MCP 工具，client 會呼叫"
+      }
+    },
+    {
+      "name": "display_modules",
+      "category": "display",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "r": {
+            "type": "object",
+            "description": "Result returned by the tool function"
+          }
+        },
+        "required": [
+          "r"
+        ]
+      },
+      "llm": {
+        "description": "Format list_modules for people.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "把 list_modules 的結果排成給人看的文字",
+        "params": {
+          "r": "工具函式回傳的結果 dict"
+        },
+        "returns": "每個 .py 一行：檔名、中文說明、幾個 API",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "display_apis",
+      "category": "display",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "r": {
+            "type": "object",
+            "description": "Result returned by the tool function"
+          }
+        },
+        "required": [
+          "r"
+        ]
+      },
+      "llm": {
+        "description": "Format list_apis for people.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "把 list_apis 的結果排成給人看的文字",
+        "params": {
+          "r": "工具函式回傳的結果 dict"
+        },
+        "returns": "每個 API 一行：檔名 › 名稱：中文說明",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "numbered_code",
+      "category": "display",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "original": {
+            "type": "string",
+            "description": "Original code"
+          },
+          "start": {
+            "type": "integer",
+            "description": "First line number"
+          },
+          "indent": {
+            "type": "string",
+            "description": "Indent before each line"
+          }
+        },
+        "required": [
+          "original",
+          "start"
+        ]
+      },
+      "llm": {
+        "description": "Add line numbers to code.",
+        "returns": "list of lines"
+      },
+      "zh": {
+        "description": "程式碼每一行前面加行號，例如 385 │ def change_leader(...)",
+        "params": {
+          "original": "原本的程式碼",
+          "start": "第一行的行號",
+          "indent": "每行前面的縮排"
+        },
+        "returns": "文字的 list",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "display_lesson",
+      "category": "display",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "api": {
+            "type": "object",
+            "description": "Full API entry from get_api"
+          },
+          "source": {
+            "type": "object",
+            "description": "One item from get_source, optional"
+          }
+        },
+        "required": [
+          "api"
+        ]
+      },
+      "llm": {
+        "description": "Format one API's Chinese docs.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "用教學的方式講一個 API (中文，給人看)\n終端機直接查和 get_api 的 display 都用它，格式跟 client 印出來的一樣。",
+        "params": {
+          "api": "get_api 拿到的一個 API",
+          "source": "get_source 拿到的一個 (可以不給；給了就多印第幾行和裡面用到的函式)"
+        },
+        "returns": "文字：做什麼 (詳細說明)、吃什麼 (參數)、回傳什麼、裡面怎麼做、什麼時候會出錯、要注意、裡面用到",
+        "errors": [],
+        "steps": [],
+        "notes": [
+          "只用 zh 和原本的程式碼，不顯示英文",
+          "終端機直接查 (python api_qa_server.py 換組長) 時，最相關的那個用它印出來"
+        ],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "display_detail",
+      "category": "display",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "r": {
+            "type": "object",
+            "description": "Result returned by the tool function"
+          }
+        },
+        "required": [
+          "r"
+        ]
+      },
+      "llm": {
+        "description": "Format get_api for people.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "把 get_api 的結果排成給人看的中文說明",
+        "params": {
+          "r": "工具函式回傳的結果 dict"
+        },
+        "returns": "每個 API 一段，用 display_lesson 排",
+        "errors": [],
+        "steps": [],
+        "notes": [
+          "只用 zh 的內容，不顯示英文"
+        ],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "display_source",
+      "category": "display",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "r": {
+            "type": "object",
+            "description": "Result returned by the tool function"
+          }
+        },
+        "required": [
+          "r"
+        ]
+      },
+      "llm": {
+        "description": "Format get_source for people.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "把 get_source 的結果排成給人看的文字",
+        "params": {
+          "r": "工具函式回傳的結果 dict"
+        },
+        "returns": "每個 API 一段：在哪個檔案第幾行、裡面用到哪些函式、有行號的程式碼；拿不到的列出原因",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "display_search",
+      "category": "display",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "The query"
+          },
+          "r": {
+            "type": "object",
+            "description": "Result returned by the tool function"
+          }
+        },
+        "required": [
+          "query",
+          "r"
+        ]
+      },
+      "llm": {
+        "description": "Format search_api for people.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "把 search_api 的結果排成給人看的文字",
+        "params": {
+          "query": "查詢的文字",
+          "r": "工具函式回傳的結果 dict"
+        },
+        "returns": "找到幾個，加上每個的呼叫樣子、相關度、中文說明",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "envelope",
+      "category": "mcp",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string",
+            "description": "Tool name"
+          },
+          "data": {
+            "type": "object",
+            "description": "Structured result"
+          },
+          "display": {
+            "type": "string",
+            "description": "Text for people"
+          },
+          "status": {
+            "type": "string",
+            "description": "ok / error / needs_clarification"
+          },
+          "input_summary": {
+            "type": "string",
+            "description": "One-line summary of the input"
+          },
+          "warnings": {
+            "type": "array",
+            "description": "Warnings"
+          },
+          "arguments": {
+            "type": "object",
+            "description": "Original arguments"
+          }
+        },
+        "required": [
+          "tool",
+          "data",
+          "display"
+        ]
+      },
+      "llm": {
+        "description": "Wrap a result in the team envelope format.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "把結果包成和組員一樣的「信封」格式\n跟組員的 server 用同一種格式，以後要接進 team_client 不用另外處理。",
+        "params": {
+          "tool": "工具名稱",
+          "data": "結構化的結果",
+          "display": "給人看的文字",
+          "status": "狀態，預設 ok",
+          "input_summary": "這次輸入的一句話摘要",
+          "warnings": "提醒",
+          "arguments": "原本的參數，放進 meta 方便查"
+        },
+        "returns": "{agent: api_qa, tool, schema_version, run_id, status, input_summary, display, data, warnings, meta}",
+        "errors": [],
+        "steps": [],
+        "notes": [
+          "格式和組員 common.make_envelope 一樣，接進 team_client 不用另外處理"
+        ],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "call_tool",
+      "category": "mcp",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Tool name"
+          },
+          "args": {
+            "type": "object",
+            "description": "Tool arguments"
+          }
+        },
+        "required": [
+          "name",
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Run a tool by name.",
+        "returns": "envelope"
+      },
+      "zh": {
+        "description": "依名稱執行 5 個工具之一，回傳信封",
+        "params": {
+          "name": "工具名稱",
+          "args": "工具的參數"
+        },
+        "returns": "信封",
+        "errors": [
+          {
+            "status": "KeyError",
+            "when": "不認得的工具名稱 (handle_request 會先擋掉)"
+          }
+        ],
+        "steps": [
+          "依名稱呼叫 list_modules / list_apis / get_api / get_source / search_api",
+          "用對應的 display_ 函式產生給人看的文字",
+          "用 envelope 包起來"
+        ],
+        "notes": [],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "handle_request",
+      "category": "mcp",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "req": {
+            "type": "object",
+            "description": "One JSON-RPC request"
+          }
+        },
+        "required": [
+          "req"
+        ]
+      },
+      "llm": {
+        "description": "Handle one JSON-RPC request.",
+        "returns": "JSON-RPC response or null"
+      },
+      "zh": {
+        "description": "處理一個 JSON-RPC 請求\nMCP 用 JSON-RPC 溝通：client 送一行 JSON 過來，server 回一行 JSON。這個函式看是哪一種請求，交給對應的處理。",
+        "params": {
+          "req": "一個 JSON-RPC 請求"
+        },
+        "returns": "JSON-RPC 回應；通知 (沒有 id) 回傳 None，不用回",
+        "errors": [
+          {
+            "status": -32600,
+            "when": "請求不是 dict"
+          },
+          {
+            "status": -32601,
+            "when": "不認得的方法或工具"
+          }
+        ],
+        "steps": [
+          "沒有 id 的是通知 (例如 notifications/initialized)，不回",
+          "initialize：回傳協定版本、capabilities、serverInfo",
+          "tools/list：回傳 TOOLS (5 個工具的名稱、英文說明、inputSchema)",
+          "tools/call：用 call_tool 執行，信封轉成 JSON 字串放在 content[0].text，status 是 error 時 isError 為 true",
+          "參數型別錯誤 (例如 limit 不是數字) 回傳 error 信封，不會讓 server 當掉"
+        ],
+        "notes": [],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "main",
+      "category": "mcp",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Entry point: check docs, search, or run the MCP server.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "程式進入點\n同一個檔案有三種用法，靠 sys.argv (執行指令時後面打的字) 判斷。",
+        "params": {},
+        "returns": "無",
+        "errors": [],
+        "steps": [
+          "stdin、stdout 設成 UTF-8 (Windows 也能收發中文)",
+          "--check：執行 check_file，印出問題或「格式沒問題」",
+          "後面有其他文字：當成關鍵字，用 search_api 查完印出來 (每個只印摘要)；最相關的那個再用 get_api、get_source 拿說明，用 display_lesson 印出中文詳細說明",
+          "沒有參數：一行一行讀 stdin 的 JSON-RPC，用 handle_request 處理，回應印到 stdout (flush)"
+        ],
+        "notes": [],
+        "expose_reason": "這是程式內部的函式，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

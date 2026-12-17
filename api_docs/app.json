@@ -1,0 +1,45 @@
+{
+  "module": "app.py",
+  "llm": {
+    "description": "Flask entry: session settings, blueprints, CSRF check, usage logging, error pages.",
+    "internal": {
+      "_load_env": "Load .env if python-dotenv is installed."
+    }
+  },
+  "zh": {
+    "description": "網頁的入口：設定 session、掛上路由、每個 POST 檢查 CSRF、每次請求記使用紀錄、錯誤頁。\n啟動：python app.py；.env 要有 FLASK_SECRET_KEY。",
+    "details": [
+      "DataError (含沒權限) → 顯示訊息再回上一頁；/api、/mcp 回 JSON"
+    ],
+    "internal": {
+      "_load_env": "有裝 python-dotenv 就載入 .env"
+    }
+  },
+  "functions": [
+    {
+      "name": "create_app",
+      "category": "web",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Build the Flask app with all routes and shared handlers.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "建立 Flask app：掛上六個路由檔、CSRF、使用紀錄、錯誤處理、每頁共用的變數。",
+        "params": {},
+        "returns": "Flask app",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

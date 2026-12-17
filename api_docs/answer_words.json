@@ -1,0 +1,52 @@
+{
+  "module": "answer_words.py",
+  "llm": {
+    "description": "Words that count as yes / no / cancel / back when the user answers a question.",
+    "internal": {}
+  },
+  "zh": {
+    "description": "使用者回答用的字全部放這裡，要加字只改這個檔。\nYES (y、yes)、NO (n、no)、CANCEL (取消、cancel、q，跟組員 precheck 一樣)、BACK (b、back、上一步)、AGREE (同意嗎 算同意的字)、CANCEL_TEXT (交給 precheck、網頁逾時用的「取消」)。",
+    "details": [
+      "new_tools.agreed、ask_checked、confirm_typed、check_quotes，chat_service.guard，routes_mcp._Job.ask 都從這裡拿",
+      "組員的 precheck.py 沒改：new_tools.ask_checked 把 n、no 換成「取消」再交給它",
+      "REFUSE：同意嗎 算不做的字 (n、no、取消、不要、不用、算了、不同意、否)"
+    ],
+    "internal": {}
+  },
+  "functions": [
+    {
+      "name": "word",
+      "category": "confirm",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "answer": {
+            "type": "string",
+            "description": "What the user typed"
+          }
+        },
+        "required": [
+          "answer"
+        ]
+      },
+      "llm": {
+        "description": "Normalize an answer for comparing: trim spaces, lower-case.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "比對用：去掉前後空白、英文轉小寫 (Y、YES 也算)。",
+        "params": {
+          "answer": "使用者打的字"
+        },
+        "returns": "整理好的字，例如 \" Yes \" → \"yes\"",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

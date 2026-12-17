@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}註冊{% endblock %}
+{% block content %}
+<div class="auth-wrap">
+  <div class="auth-card">
+    <div class="auth-title">
+      <span class="brand-mark" aria-hidden="true">G15</span>
+      <h1>註冊學生帳號</h1>
+      <p class="text-muted mb-0">老師與管理員帳號由管理員建立</p>
+    </div>
+    <form method="post" class="card card-body p-4" data-confirm="確定要用這些資料註冊嗎？">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <label class="form-label">姓名</label>
+      <input class="form-control mb-3" name="name" value="{{ form.name or '' }}" required>
+      <label class="form-label">帳號名 (英文、數字、底線，3~20 字，不會重複)</label>
+      <input class="form-control mb-3" name="account" value="{{ form.account or '' }}" pattern="[A-Za-z0-9_]{3,20}" required>
+      <label class="form-label">密碼 (至少 6 個字)</label>
+      <input class="form-control mb-3" name="password" type="password" minlength="6" required>
+      <label class="form-label">再輸入一次密碼</label>
+      <input class="form-control mb-3" name="password2" type="password" minlength="6" required>
+      <button class="btn btn-primary w-100">註冊</button>
+    </form>
+    <p class="text-center mt-3 small"><a href="{{ url_for('auth.lobby') }}">回登入</a></p>
+  </div>
+</div>
+{% endblock %}

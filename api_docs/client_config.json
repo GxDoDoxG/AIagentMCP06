@@ -1,0 +1,37 @@
+{
+  "module": "client_config.py",
+  "llm": {
+    "description": "Client settings: Cloudflare model, LLM client, server list, not-supported message."
+  },
+  "zh": {
+    "description": "client 設定：Cloudflare 模型、LLM client、要連的 server 清單、不支援時的訊息。\n新的 server 由 new_tools.register 加進 SERVERS (不改這個檔)。",
+    "details": []
+  },
+  "functions": [
+    {
+      "name": "today_info",
+      "category": "time",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Today's date and weekday text (PROGRESS_TODAY for tests).",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "今天的日期和星期幾，給系統提示用；PROGRESS_TODAY 可以固定日期。",
+        "params": {},
+        "returns": "例如 \"2026-12-08 (Tuesday)\"",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

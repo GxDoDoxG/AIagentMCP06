@@ -1,0 +1,38 @@
+/* theme-dark.css  深色主題的顏色 (變數名稱和 theme-light.css 相同) */
+[data-bs-theme="dark"] {
+  --app-bg: #12161D;
+  --app-surface: #1A2029;
+  --app-ink: #E3E7ED;
+  --app-muted: #A3ACB8;
+  --app-rule: #2E3744;
+  --app-accent: #8FB0D9;
+  --app-accent-soft: #223247;
+  --app-nav-bg: #1A2029;
+  --app-head-bg: #161B23;
+
+  --lv-red: #C25B5E;
+  --lv-yellow: #C9A040;
+  --lv-green: #5B9C77;
+  --lv-personal: #7E8794;
+  --lv-busy: #59616C;
+  --role-leader: #C9A040;
+  --role-faculty: #C25B5E;
+  --role-member: #5B9C77;
+  --role-admin: #8F84C2;
+  --unread-bg: #2A2618;
+  --console-bg: #0D1117;
+  --console-fg: #DCE3EC;
+  --chat-user-bg: #223247;
+  --chat-bot-bg: #222A35;
+
+  --bs-body-bg: var(--app-bg);
+  --bs-body-color: var(--app-ink);
+  --bs-secondary-color: var(--app-muted);
+  --bs-border-color: var(--app-rule);
+  --bs-primary: #8FB0D9;
+  --bs-primary-rgb: 143, 176, 217;
+  --bs-link-color: #8FB0D9;
+  --bs-link-color-rgb: 143, 176, 217;
+  --bs-link-hover-color: #B5CBE7;
+  --bs-link-hover-color-rgb: 181, 203, 231;
+}

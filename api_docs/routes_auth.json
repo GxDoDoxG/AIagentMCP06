@@ -1,0 +1,221 @@
+{
+  "module": "routes_auth.py",
+  "llm": {
+    "description": "Routes: login, register, logout, choose group, notifications, profile."
+  },
+  "zh": {
+    "description": "登入、註冊、登出、選小組、提醒、個人設定的路由。\n登入後只有一組就直接進那組；好幾組在主頁選。",
+    "details": []
+  },
+  "functions": [
+    {
+      "name": "lobby",
+      "category": "route",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Login page and login.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "登入頁 (/)：帳號密碼對就存 session、預先載入快取。",
+        "params": {},
+        "returns": "網頁或導向",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "register",
+      "category": "route",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Register a student account.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "註冊 (/register)：只能註冊學生，成功顯示帳號名。",
+        "params": {},
+        "returns": "網頁或導向",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "logout",
+      "category": "route",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Log out.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "登出：清掉 session。",
+        "params": {},
+        "returns": "導向",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "select_group",
+      "category": "route",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Choose or switch the current group.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "選 / 換小組：只能選自己的組 (管理員可以選全部)。",
+        "params": {},
+        "returns": "導向",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "notifications",
+      "category": "route",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "All notifications page.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "全部提醒 (含已讀)。",
+        "params": {},
+        "returns": "網頁",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "read_one",
+      "category": "route",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "nid": {
+            "type": "string",
+            "description": "Notification ID"
+          }
+        },
+        "required": [
+          "nid"
+        ]
+      },
+      "llm": {
+        "description": "Mark one notification read.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "標記一則提醒已讀。",
+        "params": {
+          "nid": "提醒 ID (網址裡的)"
+        },
+        "returns": "導向",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "read_all",
+      "category": "route",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Mark all notifications read.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "全部標記已讀。",
+        "params": {},
+        "returns": "導向",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "profile",
+      "category": "route",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Profile page and change password.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "個人設定：改密碼、我的小組。",
+        "params": {},
+        "returns": "網頁或導向",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

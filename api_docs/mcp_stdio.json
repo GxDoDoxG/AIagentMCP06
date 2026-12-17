@@ -1,0 +1,124 @@
+{
+  "module": "mcp_stdio.py",
+  "llm": {
+    "description": "Shared stdin/stdout JSON-RPC loop for the new servers, with context, permission and error handling."
+  },
+  "zh": {
+    "description": "新的 MCP server (calendar、judgement、reminder) 共用的 stdin / stdout 迴圈。\n多做三件事：state_store.begin 拿出是誰、哪一組；state_store.denied 檢查能不能用工具；規則錯誤變成錯誤信封，不讓 server 當掉。",
+    "details": [
+      "格式跟組員的 server 一樣：一行一個 JSON-RPC"
+    ]
+  },
+  "functions": [
+    {
+      "name": "handle_request",
+      "category": "server",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "req": {
+            "type": "object",
+            "description": "JSON-RPC request"
+          },
+          "agent": {
+            "type": "string",
+            "description": "Agent name"
+          },
+          "server_name": {
+            "type": "string",
+            "description": "Server name for initialize"
+          },
+          "tools": {
+            "type": "array",
+            "description": "Tool list for tools/list"
+          },
+          "handlers": {
+            "type": "object",
+            "description": "Tool name to handler function"
+          }
+        },
+        "required": [
+          "req",
+          "agent",
+          "server_name",
+          "tools",
+          "handlers"
+        ]
+      },
+      "llm": {
+        "description": "Handle one JSON-RPC request; tool errors become error envelopes.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "處理一個 JSON-RPC 請求；工具丟 DataError / ValueError 時回傳錯誤信封。",
+        "params": {
+          "req": "一個 JSON-RPC 請求",
+          "agent": "Agent 名稱，例如 calendar",
+          "server_name": "initialize 回傳的 server 名稱",
+          "tools": "tools/list 回傳的工具清單",
+          "handlers": "工具名稱 → 處理函式"
+        },
+        "returns": "JSON-RPC 回覆；通知回傳 None",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "run",
+      "category": "server",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "agent": {
+            "type": "string",
+            "description": "Agent name"
+          },
+          "server_name": {
+            "type": "string",
+            "description": "Server name for initialize"
+          },
+          "tools": {
+            "type": "array",
+            "description": "Tool list for tools/list"
+          },
+          "handlers": {
+            "type": "object",
+            "description": "Tool name to handler function"
+          }
+        },
+        "required": [
+          "agent",
+          "server_name",
+          "tools",
+          "handlers"
+        ]
+      },
+      "llm": {
+        "description": "Run the server loop for the given tools.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "一直讀 stdin，每行交給 handle_request，結果印到 stdout。",
+        "params": {
+          "agent": "Agent 名稱，例如 calendar",
+          "server_name": "initialize 回傳的 server 名稱",
+          "tools": "tools/list 回傳的工具清單",
+          "handlers": "工具名稱 → 處理函式"
+        },
+        "returns": "沒有回傳值",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

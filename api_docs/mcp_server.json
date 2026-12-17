@@ -1,0 +1,235 @@
+{
+  "module": "mcp_server.py",
+  "llm": {
+    "description": "Meeting agent server: save a meeting (time, place, members) to meetings.json."
+  },
+  "zh": {
+    "description": "會議 Agent 的 MCP server：把會議 (時間、地點、成員) 存進 meetings.json。",
+    "details": [
+      "工具：save_meeting",
+      "還是用 meetings.json，沒有改成 database"
+    ]
+  },
+  "functions": [
+    {
+      "name": "clean",
+      "category": "util",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "description": "Value to convert"
+          }
+        },
+        "required": [
+          "value"
+        ]
+      },
+      "llm": {
+        "description": "Tidy a value from the LLM; empty or none-like becomes None.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "把 LLM 給的值整理成字串；空的、none 之類的變成 None。",
+        "params": {
+          "value": "要轉換或檢查的值"
+        },
+        "returns": "字串或 None",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "load_meetings",
+      "category": "data",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Read meetings.json (empty file means no meetings).",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "讀 meetings.json；沒有檔案或空檔案回傳 []。",
+        "params": {},
+        "returns": "會議清單",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "save_meetings",
+      "category": "data",
+      "writes": true,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "meetings": {
+            "type": "array",
+            "description": "Meeting list"
+          }
+        },
+        "required": [
+          "meetings"
+        ]
+      },
+      "llm": {
+        "description": "Write meetings.json.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "寫回 meetings.json。",
+        "params": {
+          "meetings": "會議清單"
+        },
+        "returns": "沒有回傳值",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "format_table",
+      "category": "format",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "meeting": {
+            "type": "object",
+            "description": "One meeting"
+          }
+        },
+        "required": [
+          "meeting"
+        ]
+      },
+      "llm": {
+        "description": "Format a saved meeting as a table.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "把存好的會議排成表格。",
+        "params": {
+          "meeting": "一筆會議"
+        },
+        "returns": "表格文字",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "save_meeting",
+      "category": "tool",
+      "writes": true,
+      "expose_to_llm": true,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "object",
+            "description": "Tool arguments from the LLM"
+          }
+        },
+        "required": [
+          "args"
+        ]
+      },
+      "llm": {
+        "description": "Save a meeting and return it.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "存一筆會議：編號自動加 1，欄位用 clean 整理。",
+        "params": {
+          "args": "LLM 傳進工具的參數 (dict)"
+        },
+        "returns": "存好的會議",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "MCP 工具，LLM 依使用者的話選到後由 client 呼叫"
+      }
+    },
+    {
+      "name": "handle_request",
+      "category": "server",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "req": {
+            "type": "object",
+            "description": "JSON-RPC request"
+          }
+        },
+        "required": [
+          "req"
+        ]
+      },
+      "llm": {
+        "description": "Handle one JSON-RPC request (initialize, tools/list, tools/call).",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "處理一個 JSON-RPC 請求：initialize、tools/list、tools/call。\n通知 (沒有 id) 不回覆；不認得的方法回傳 -32601。",
+        "params": {
+          "req": "一個 JSON-RPC 請求"
+        },
+        "returns": "JSON-RPC 回覆；通知回傳 None",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    },
+    {
+      "name": "main",
+      "category": "server",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "llm": {
+        "description": "Read requests from stdin line by line and print replies.",
+        "returns": "null"
+      },
+      "zh": {
+        "description": "server 的主迴圈：stdin 一行一個 JSON-RPC 請求，回覆印到 stdout。\n解析失敗或程式錯誤會回 JSON-RPC 錯誤，不會讓 client 一直等。",
+        "params": {},
+        "returns": "沒有回傳值 (一直跑到 stdin 關掉)",
+        "errors": [],
+        "steps": [],
+        "notes": [],
+        "expose_reason": "程式內部用，不是給 LLM 呼叫的工具"
+      }
+    }
+  ]
+}

@@ -1,0 +1,508 @@
+{
+  "module": "name_mask.py",
+  "llm": {
+    "description": "Replace people's names with codes (USER_<user_id>) before the LLM, and back after.",
+    "internal": {
+      "_key": "Matching key of a name: lower case for English names, unchanged for Chinese.",
+      "_pattern": "Build one regex from names, longest first; English names need word boundaries and ignore case.",
+      "_walk": "Apply a function to every string inside a dict or list and return a new copy."
+    }
+  },
+  "zh": {
+    "description": "名字換代號：送給 LLM 之前把人名換成 USER_u003，拿到回答之後換回名字，並檢查代號對不對。\n名字是個人資料，送給 LLM 的只有代號；中文名字 LLM 常寫錯字，代號是英文不會錯，也能直接換回 user_id 寫進資料庫；LLM 編出不存在、或不是這組的代號，一檢查就抓得到。名單從 database 的小組來，全部是程式比對，不用 LLM。",
+    "details": [
+      "流程：name_table 做名單 → mask 換代號送給 LLM → check_codes 檢查 LLM 用的代號 → decode_args 把參數轉回 user_id → unmask 把回答換回名字",
+      "只認得有帳號的人；名字太短 (MIN_NAME_LEN=2) 和同名的不換，同名的用 ambiguous_in 找出來問使用者",
+      "outsiders 找出有帳號但不在這組的人，可以提醒使用者",
+      "代號格式：USER_ 加上 user_id，例如 USER_u003"
+    ],
+    "internal": {
+      "_key": "比對用的寫法：英文名字轉小寫 (不分大小寫)，中文不變",
+      "_pattern": "把名字做成一個正規表示式：長的排前面；英文名字前後不能是字母數字，而且不分大小寫",
+      "_walk": "dict、list 裡每個字串都用一個函式換掉，回傳新的一份，不改到原本的"
+    }
+  },
+  "functions": [
+    {
+      "name": "code_of",
+      "category": "code",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "description": "User ID"
+          }
+        },
+        "required": [
+          "user_id"
+        ]
+      },
+      "llm": {
+        "description": "Turn a user ID into a code: USER_<user_id>.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "把 user_id 變成代號：前面加上 USER_。\n代號裡就是 user_id，所以之後不用查表就能換回 ID，也能檢查這個人存不存在。",
+        "params": {
+          "user_id": "使用者 ID，例如 \"u003\""
+        },
+        "returns": "例如 \"USER_u003\"",
+        "errors": [],
+        "steps": [
+          "`f\"{CODE_PREFIX}{user_id}\"`，CODE_PREFIX 是 \"USER_\""
+        ],
+        "notes": [],
+        "expose_reason": "在送給 LLM 之前、拿到 LLM 回答之後由程式呼叫，LLM 本身不會用到"
+      }
+    },
+    {
+      "name": "name_table",
+      "category": "table",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Group ID"
+          },
+          "user_ids": {
+            "type": "array",
+            "description": "Extra users"
+          }
+        },
+        "required": []
+      },
+      "llm": {
+        "description": "Build the name table of a group (members and faculty) and extra users.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "做出名單：這組的組員和教授 (加上 user_ids 指定的人)，記下每個人的名字。\n名字都從 database 拿，只認得有帳號的人。名字太短 (少於 MIN_NAME_LEN 個字) 的不換，因為太容易誤換，例如名字叫「明」，「明天」就會被換掉；同一組有兩個人同名的也不換，因為不知道說的是誰，交給呼叫的人問使用者。",
+        "params": {
+          "group_id": "小組 ID，例如 \"g001\"；不給就只用 user_ids",
+          "user_ids": "另外要放進名單的人，例如沒有小組時只放自己"
+        },
+        "returns": "{\"ids\": {user_id: 名字}, \"names\": {名字: user_id}, \"ambiguous\": {同名的名字: [user_id...]}, \"short\": [太短的名字]}\n例如 {\"ids\": {\"u001\": \"小明\", ...}, \"names\": {\"小明\": \"u001\", ...}, \"ambiguous\": {\"陳怡君\": [\"u006\", \"u007\"]}, \"short\": [\"明\"]}",
+        "errors": [
+          {
+            "status": 404,
+            "when": "有給 group_id 但找不到小組"
+          }
+        ],
+        "steps": [
+          "有給 group_id：`database.get_group` 拿 members (組長也在裡面) 和 faculty",
+          "加上 user_ids，用 `dict.fromkeys` 去掉重複",
+          "每個人用 `database.get_user` 拿名字，全部放進 ids (換回名字時用)",
+          "名字太短的放進 short，不放進 names",
+          "同一個名字只有一個人 → 放進 names；兩個人以上 → 放進 ambiguous"
+        ],
+        "notes": [
+          "英文名字比對時不分大小寫，所以 Amy 和 amy 算同一個名字"
+        ],
+        "expose_reason": "在送給 LLM 之前、拿到 LLM 回答之後由程式呼叫，LLM 本身不會用到"
+      }
+    },
+    {
+      "name": "mask",
+      "category": "mask",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Text"
+          },
+          "table": {
+            "type": "object",
+            "description": "Name table from name_table"
+          }
+        },
+        "required": [
+          "text",
+          "table"
+        ]
+      },
+      "llm": {
+        "description": "Replace names in a text with codes.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "把文字裡名單上的名字換成代號，送給 LLM 之前呼叫。\n例如「小明說王小華都不回訊息」→「USER_u001說USER_u003都不回訊息」。名字比較長的先換，所以名單上同時有「小明」和「小明華」時，「小明華」不會被拆成「小明」加「華」。",
+        "params": {
+          "text": "文字",
+          "table": "name_table 做出來的名單"
+        },
+        "returns": "換好的文字",
+        "errors": [],
+        "steps": [
+          "`_pattern(table[\"names\"])` 把所有名字做成一個正規表示式，長的排前面",
+          "英文名字前後不能是字母、數字、底線，而且不分大小寫，所以 Amy 不會換到 Amyson 裡面",
+          "`pattern.sub(...)`：每找到一個名字，就換成 `code_of(那個人的 user_id)`"
+        ],
+        "notes": [
+          "中文沒有空格，名字剛好是別的詞的一部分也會被換 (例如名字叫「王明」，「王明天」也會中)；名字至少要 2 個字可以減少這種情況"
+        ],
+        "expose_reason": "在送給 LLM 之前、拿到 LLM 回答之後由程式呼叫，LLM 本身不會用到"
+      }
+    },
+    {
+      "name": "unmask",
+      "category": "mask",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Text"
+          },
+          "table": {
+            "type": "object",
+            "description": "Name table from name_table"
+          }
+        },
+        "required": [
+          "text",
+          "table"
+        ]
+      },
+      "llm": {
+        "description": "Replace codes in a text with names.",
+        "returns": "string"
+      },
+      "zh": {
+        "description": "把文字裡的代號換回名字，LLM 回答之後、給使用者看之前呼叫。\n名單上沒有的代號保持原樣，不會亂換；要找出這種代號用 check_codes。",
+        "params": {
+          "text": "文字",
+          "table": "name_table 做出來的名單"
+        },
+        "returns": "換好的文字，例如「USER_u003 負責第 2 章」→「王小華 負責第 2 章」",
+        "errors": [],
+        "steps": [
+          "`CODE_PATTERN` (USER_ 加上 u 和數字) 找出所有代號",
+          "代號裡的 user_id 在 `table[\"ids\"]` 裡就換成名字，不在就保持原樣"
+        ],
+        "notes": [],
+        "expose_reason": "在送給 LLM 之前、拿到 LLM 回答之後由程式呼叫，LLM 本身不會用到"
+      }
+    },
+    {
+      "name": "mentioned",
+      "category": "find",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Text"
+          },
+          "table": {
+            "type": "object",
+            "description": "Name table from name_table"
+          }
+        },
+        "required": [
+          "text",
+          "table"
+        ]
+      },
+      "llm": {
+        "description": "List the users a text mentions by name.",
+        "returns": "array of user_id"
+      },
+      "zh": {
+        "description": "找出文字裡提到名單上的哪些人。\n例如判斷抱怨是針對誰、會議要找哪些人。",
+        "params": {
+          "text": "文字",
+          "table": "name_table 做出來的名單"
+        },
+        "returns": "user_id 的 list，照第一次出現的順序、不重複",
+        "errors": [],
+        "steps": [
+          "用跟 mask 一樣的正規表示式找名字",
+          "換成 user_id，用 `dict.fromkeys` 去掉重複又保持順序"
+        ],
+        "notes": [],
+        "expose_reason": "在送給 LLM 之前、拿到 LLM 回答之後由程式呼叫，LLM 本身不會用到"
+      }
+    },
+    {
+      "name": "ambiguous_in",
+      "category": "find",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Text"
+          },
+          "table": {
+            "type": "object",
+            "description": "Name table from name_table"
+          }
+        },
+        "required": [
+          "text",
+          "table"
+        ]
+      },
+      "llm": {
+        "description": "Find names in a text that belong to more than one user.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "找出文字裡出現的同名名字。\n同一組有兩個「陳怡君」時，mask 不會換，呼叫的人要用這個找出來，再問使用者說的是哪一個。",
+        "params": {
+          "text": "文字",
+          "table": "name_table 做出來的名單"
+        },
+        "returns": "{名字: [user_id...]}，例如 {\"陳怡君\": [\"u006\", \"u007\"]}；沒有就是 {}",
+        "errors": [],
+        "steps": [
+          "用 `table[\"ambiguous\"]` 的名字做正規表示式",
+          "找到的名字附上叫這個名字的所有人"
+        ],
+        "notes": [],
+        "expose_reason": "在送給 LLM 之前、拿到 LLM 回答之後由程式呼叫，LLM 本身不會用到"
+      }
+    },
+    {
+      "name": "outsiders",
+      "category": "find",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Text"
+          },
+          "table": {
+            "type": "object",
+            "description": "Name table from name_table"
+          }
+        },
+        "required": [
+          "text",
+          "table"
+        ]
+      },
+      "llm": {
+        "description": "Find registered users mentioned in a text who are not in the table.",
+        "returns": "array"
+      },
+      "zh": {
+        "description": "找出文字裡提到、有帳號但不在這組的人。\n例如在第 1 組的聊天室說「林大同也想加入」，林大同是第 2 組的；呼叫的人可以提醒「這個人不在你們組」，不要把別組的人寫進這組的資料。",
+        "params": {
+          "text": "文字",
+          "table": "name_table 做出來的名單"
+        },
+        "returns": "[{\"user_id\": \"u009\", \"name\": \"林大同\"}]；沒有就是 []",
+        "errors": [],
+        "steps": [
+          "`database.list_users()` 拿所有使用者",
+          "名字夠長、不在名單上、也不跟組員同名的，才算候選",
+          "用這些名字做正規表示式找文字"
+        ],
+        "notes": [
+          "只找得到有帳號的人；沒帳號的名字程式認不出來"
+        ],
+        "expose_reason": "在送給 LLM 之前、拿到 LLM 回答之後由程式呼叫，LLM 本身不會用到"
+      }
+    },
+    {
+      "name": "check_codes",
+      "category": "check",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "obj": {
+            "type": "object",
+            "description": "Text, dict or list"
+          },
+          "table": {
+            "type": "object",
+            "description": "Name table from name_table"
+          }
+        },
+        "required": [
+          "obj",
+          "table"
+        ]
+      },
+      "llm": {
+        "description": "Find codes that are not in the table (made up, or not in this group).",
+        "returns": "array of user_id"
+      },
+      "zh": {
+        "description": "驗證代號：找出不在名單上的代號。\nLLM 有時候會編出不存在的代號，或用了別組的人。執行工具之前先檢查，回傳空的 list 才代表全部都對；不是空的就不要執行。",
+        "params": {
+          "obj": "文字、dict 或 list (例如工具的參數或結果)",
+          "table": "name_table 做出來的名單"
+        },
+        "returns": "不在名單上的 user_id 的 list (不重複)，例如 [\"u999\"]；全部都對就是 []",
+        "errors": [],
+        "steps": [
+          "`_walk` 走過 dict / list 裡的每個字串",
+          "每個字串用 `CODE_PATTERN.findall` 找出所有代號",
+          "user_id 不在 `table[\"ids\"]` 裡的收集起來"
+        ],
+        "notes": [],
+        "expose_reason": "在送給 LLM 之前、拿到 LLM 回答之後由程式呼叫，LLM 本身不會用到"
+      }
+    },
+    {
+      "name": "decode_args",
+      "category": "check",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "obj": {
+            "type": "object",
+            "description": "Text, dict or list"
+          },
+          "table": {
+            "type": "object",
+            "description": "Name table from name_table"
+          }
+        },
+        "required": [
+          "obj",
+          "table"
+        ]
+      },
+      "llm": {
+        "description": "Convert tool arguments from the LLM back: whole codes become user IDs, codes inside text become names.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "把 LLM 填的工具參數轉回來，交給 server 用。\n整個字串就是一個代號的 (例如 people 裡的每一個)，換成 user_id，因為資料庫要存 ID；代號夾在文字裡的 (例如描述)，換成名字，因為那是給人看的文字。",
+        "params": {
+          "obj": "文字、dict 或 list (例如工具的參數或結果)",
+          "table": "name_table 做出來的名單"
+        },
+        "returns": "轉好的新一份參數，例如 {\"people\": [\"USER_u003\"], \"title\": \"USER_u003 負責第 2 章\"} → {\"people\": [\"u003\"], \"title\": \"王小華 負責第 2 章\"}",
+        "errors": [],
+        "steps": [
+          "`_walk` 走過每個字串",
+          "`CODE_PATTERN.fullmatch(s.strip())`：整個字串都是代號 → 回傳裡面的 user_id",
+          "不是 → 用 `unmask` 把夾在裡面的代號換成名字"
+        ],
+        "notes": [
+          "要先用 check_codes 檢查過再轉，不然不存在的代號會原樣留在參數裡"
+        ],
+        "expose_reason": "在送給 LLM 之前、拿到 LLM 回答之後由程式呼叫，LLM 本身不會用到"
+      }
+    },
+    {
+      "name": "mask_data",
+      "category": "mask",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "obj": {
+            "type": "object",
+            "description": "Text, dict or list"
+          },
+          "table": {
+            "type": "object",
+            "description": "Name table from name_table"
+          }
+        },
+        "required": [
+          "obj",
+          "table"
+        ]
+      },
+      "llm": {
+        "description": "Replace names with codes in every string of a dict or list.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "dict / list 裡的每個字串都把名字換成代號。\n例如工具執行完的結果要再交給 LLM 寫回答時用。",
+        "params": {
+          "obj": "文字、dict 或 list (例如工具的參數或結果)",
+          "table": "name_table 做出來的名單"
+        },
+        "returns": "換好的新一份 (原本的不變)",
+        "errors": [],
+        "steps": [
+          "`_walk(obj, lambda s: mask(s, table))`：key 不換，只換值裡的字串"
+        ],
+        "notes": [],
+        "expose_reason": "在送給 LLM 之前、拿到 LLM 回答之後由程式呼叫，LLM 本身不會用到"
+      }
+    },
+    {
+      "name": "unmask_data",
+      "category": "mask",
+      "writes": false,
+      "expose_to_llm": false,
+      "identity_params": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "obj": {
+            "type": "object",
+            "description": "Text, dict or list"
+          },
+          "table": {
+            "type": "object",
+            "description": "Name table from name_table"
+          }
+        },
+        "required": [
+          "obj",
+          "table"
+        ]
+      },
+      "llm": {
+        "description": "Replace codes with names in every string of a dict or list.",
+        "returns": "object"
+      },
+      "zh": {
+        "description": "dict / list 裡的每個代號都換回名字。\n例如 write_guard 要把參數顯示給使用者確認時用，使用者看到的是名字。",
+        "params": {
+          "obj": "文字、dict 或 list (例如工具的參數或結果)",
+          "table": "name_table 做出來的名單"
+        },
+        "returns": "換好的新一份 (原本的不變)",
+        "errors": [],
+        "steps": [
+          "`_walk(obj, lambda s: unmask(s, table))`"
+        ],
+        "notes": [],
+        "expose_reason": "在送給 LLM 之前、拿到 LLM 回答之後由程式呼叫，LLM 本身不會用到"
+      }
+    }
+  ]
+}
